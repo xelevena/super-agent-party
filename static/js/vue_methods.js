@@ -609,6 +609,37 @@ formatFileUrl(originalUrl) {
       
       return this.t('newChat');
     },
+    ensureConversationCreated() {
+      // 提前创建会话（发送首条消息时即分配 conversationId），
+      // 保证长耗时流式回复（如深度研究）期间 30s 增量保存可以正常工作
+      if (this.conversationId === null) {
+        this.conversationId = uuid.v4();
+        const newConv = {
+          id: this.conversationId,
+          title: this.generateConversationTitle(this.messages),
+          mainAgent: this.mainAgent,
+          groupId: this.activeConversationGroupId || this.draftConversationGroupId || 'default',
+          timestamp: Date.now(),
+          messages: this.messages,
+          fileLinks: this.fileLinks,
+          system_prompt: this.system_prompt,
+        };
+        this.conversations.unshift(newConv);
+        const MAX_CONVERSATIONS = 50;
+        if (this.conversations.length > MAX_CONVERSATIONS) {
+          this.conversations = this.conversations.slice(0, MAX_CONVERSATIONS);
+        }
+      } else {
+        // 🔴 核心修复：添加安全链判断，防止潜在的读取错误
+        const conv = this.conversations.find(conv => conv.id === this.conversationId);
+        if (conv) {
+          conv.messages = this.messages;
+          conv.timestamp = Date.now();
+          conv.fileLinks = this.fileLinks;
+          conv.groupId = conv.groupId || this.activeConversationGroupId || this.draftConversationGroupId || 'default';
+        }
+      }
+    },
     openDeleteConversationDialog(conversation) {
       if (!conversation?.id) return;
       this.deleteConversationForm = {
@@ -1222,6 +1253,7 @@ formatFileUrl(originalUrl) {
       else if (key === 'system') {
         this.activeMenu = 'system';
         this.subMenu = 'general'; // 默认显示通用设置子页
+        this.loadAccountList(); // 加载账户列表
       }
       else {
         this.activeMenu = key;
@@ -1454,7 +1486,8 @@ formatMessage(content, index) {
         if (lowerTagName === 'think') return match;
         const isStandardHtmlName = /^[a-zA-Z][a-zA-Z0-9-]*$/.test(tagName);
         if (isStandardHtmlName) {
-          return match;
+          const safeAttrs = attrs.replace(/\s+on\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*)/gi, '');
+          return `<${slash}${tagName}${safeAttrs}>`;
         } else {
           return '';
         }
@@ -2106,6 +2139,7 @@ formatMessage(content, index) {
           this.codeSettings = data.data.codeSettings || this.codeSettings;
           this.CLISettings = data.data.CLISettings || this.CLISettings;
           this.acpSettings = data.data.acpSettings || this.acpSettings;
+          this.wslSettings = data.data.wslSettings || this.wslSettings;
           this.visionControlSettings = data.data.visionControlSettings || this.visionControlSettings;
           this.loveSettings = data.data.loveSettings || this.loveSettings;
           this.diarySettings = data.data.diarySettings || this.diarySettings;
@@ -2116,6 +2150,7 @@ formatMessage(content, index) {
           this.ocSettings = data.data.ocSettings || this.ocSettings;
           this.HASettings = data.data.HASettings || this.HASettings;
           this.chromeMCPSettings = data.data.chromeMCPSettings || this.chromeMCPSettings;
+          if (data.data.localAppControlSettings) Object.assign(this.localAppControlSettings, data.data.localAppControlSettings);
           this.sqlSettings = data.data.sqlSettings || this.sqlSettings;
           this.KBSettings = data.data.KBSettings || this.KBSettings;
           this.mcpServers = data.data.mcpServers || this.mcpServers;
@@ -2132,6 +2167,7 @@ formatMessage(content, index) {
           this.behaviorSettings = data.data.behaviorSettings || this.behaviorSettings;
           this.VRMConfig = data.data.VRMConfig || this.VRMConfig;
           this.THAConfig = data.data.THAConfig || this.THAConfig;
+          this.SoulxConfig = data.data.SoulxConfig || this.SoulxConfig;
           this.comfyuiServers = data.data.comfyuiServers || this.comfyuiServers;
           this.comfyuiAPIkey = data.data.comfyuiAPIkey || this.comfyuiAPIkey;
           this.workflows = data.data.workflows || this.workflows;
@@ -2189,6 +2225,7 @@ formatMessage(content, index) {
           this.codeSettings = data.data.codeSettings || this.codeSettings;
           this.CLISettings = data.data.CLISettings || this.CLISettings;
           this.acpSettings = data.data.acpSettings || this.acpSettings;
+          this.wslSettings = data.data.wslSettings || this.wslSettings;
           this.visionControlSettings = data.data.visionControlSettings || this.visionControlSettings;
           this.loveSettings = data.data.loveSettings || this.loveSettings;
           this.diarySettings = data.data.diarySettings || this.diarySettings;
@@ -2199,6 +2236,7 @@ formatMessage(content, index) {
           this.ocSettings = data.data.ocSettings || this.ocSettings;
           this.HASettings = data.data.HASettings || this.HASettings;
           this.chromeMCPSettings = data.data.chromeMCPSettings || this.chromeMCPSettings;
+          if (data.data.localAppControlSettings) Object.assign(this.localAppControlSettings, data.data.localAppControlSettings);
           this.sqlSettings = data.data.sqlSettings || this.sqlSettings;
           this.KBSettings = data.data.KBSettings || this.KBSettings;
           this.textFiles = data.data.textFiles || this.textFiles;
@@ -2254,6 +2292,7 @@ formatMessage(content, index) {
           this.diarySettings = data.data.diarySettings || this.diarySettings;
           this.VRMConfig = data.data.VRMConfig || this.VRMConfig;
           this.THAConfig = data.data.THAConfig || this.THAConfig;
+          this.SoulxConfig = data.data.SoulxConfig || this.SoulxConfig;
           this.comfyuiServers = data.data.comfyuiServers || this.comfyuiServers;
           this.comfyuiAPIkey = data.data.comfyuiAPIkey || this.comfyuiAPIkey;
           this.workflows = data.data.workflows || this.workflows;
@@ -2282,6 +2321,7 @@ formatMessage(content, index) {
           this.loadDefaultMotions();
           this.loadGaussScenes();
           this.loadTHAModels();
+          this.loadSoulxImages();
           this.checkMobile();
           this.checkQQBotStatus(); 
           this.checkFeishuBotStatus();
@@ -2763,7 +2803,7 @@ formatMessage(content, index) {
             return;
         }
         const engine = this.CLISettings.engine;
-        const key = engine === 'ds' ? 'dsSettings' : engine === 'acp' ? 'acpSettings' : 'localEnvSettings';
+        const key = engine === 'ds' ? 'dsSettings' : engine === 'acp' ? 'acpSettings' : engine === 'wsl' ? 'wslSettings' : 'localEnvSettings';
         if (!this[key]) this[key] = {};
         this[key].permissionMode = modeValue;
         this.autoSaveSettings();
@@ -2916,6 +2956,9 @@ formatMessage(content, index) {
         
         this.$nextTick(() => { this.requestScrollToBottom(); });
 
+        // 提前创建会话，确保深度研究等长耗时流式回复期间增量保存可正常工作
+        this.ensureConversationCreated();
+
         // --- 调度逻辑：群聊 vs 单聊 ---
         this.isSending = true; 
         this.abortController = new AbortController(); 
@@ -2984,8 +3027,16 @@ formatMessage(content, index) {
           this.isTyping = false;
           this.isSending = false;
           this.abortController = null;
-          await this.autoSaveSettings();
-          await this.saveConversations();
+          try {
+            await this.autoSaveSettings();
+          } catch (e) {
+            console.error("autoSaveSettings failed:", e);
+          }
+          try {
+            await this.saveConversations();
+          } catch (e) {
+            console.error("saveConversations failed:", e);
+          }
         }
     },
 
@@ -3118,6 +3169,7 @@ formatMessage(content, index) {
                 backend_content: [{ role: 'assistant', content: '' }],
                 toolBlocks: {},
                 displayBlocks: [],
+                segments: null,
                 isOmni: this.settings.enableOmniTTS || this.fastSettings.enableOmniTTS,
                 omniAudioChunks: [], ttsChunks: [], chunks_voice: [], audioChunks: [],
                 isPlaying: false, total_tokens: 0, first_token_latency: 0, elapsedTime: 0,
@@ -3170,7 +3222,7 @@ formatMessage(content, index) {
             }
             
             // 创建新块并推入数组
-            const newBlock = { type, id, name, content: '', args: '', data: null };
+        const newBlock = { type, id, name, content: '', args: '', data: null, segments: null };
             blocks.push(newBlock);
             return newBlock;
         };
@@ -3641,7 +3693,13 @@ formatMessage(content, index) {
 
             currentMsg.generationFinished = true;
 
+            if (this.isElectron && this.systemSettings.enableNotifications && !document.hasFocus()) {
+              window.electronAPI.showNotification('Super Agent Party', this.t('aiGenerationComplete'));
+            }
+
             if (this.ttsSettings.enabled) {
+                // 提前通知：音频输入已全部送出，让 FlashHead 提前生成尾部残帧，避免结尾画面定格
+                setTimeout(() => { this.sendTTSStatusToVRM('audioInputComplete', {}); }, 0);
                 if (this.audioStartTime > this.audioCtx.currentTime) {
                     const remainingTime = (this.audioStartTime - this.audioCtx.currentTime) * 1000;
                     setTimeout(() => { this.sendTTSStatusToVRM('allChunksCompleted', {}); }, remainingTime);
@@ -3685,33 +3743,7 @@ formatMessage(content, index) {
             }
 
             // 消息去重和保存
-            if (this.conversationId === null) {
-                this.conversationId = uuid.v4();
-                const newConv = {
-                    id: this.conversationId,
-                    title: this.generateConversationTitle(messagesPayload),
-                    mainAgent: this.mainAgent,
-                    groupId: this.activeConversationGroupId || this.draftConversationGroupId || 'default',
-                    timestamp: Date.now(),
-                    messages: this.messages,
-                    fileLinks: this.fileLinks,
-                    system_prompt: this.system_prompt,
-                };
-                this.conversations.unshift(newConv);
-                const MAX_CONVERSATIONS = 50;
-                if (this.conversations.length > MAX_CONVERSATIONS) {
-                    this.conversations = this.conversations.slice(0, MAX_CONVERSATIONS);
-                }
-            } else {
-                // 🔴 核心修复：添加安全链判断，防止潜在的读取错误
-                const conv = this.conversations.find(conv => conv.id === this.conversationId);
-                if (conv) {
-                    conv.messages = this.messages;
-                    conv.timestamp = Date.now();
-                    conv.fileLinks = this.fileLinks;
-                    conv.groupId = conv.groupId || this.activeConversationGroupId || this.draftConversationGroupId || 'default';
-                }
-            }
+            this.ensureConversationCreated();
 
             // 截断后端消息中过长的 tool content，保护 AI 上下文
             if (currentMsg && currentMsg.backend_content) {
@@ -4187,7 +4219,7 @@ formatMessage(content, index) {
                 msg.content += chunk;
 
                 this._typewriterTickCount = (this._typewriterTickCount || 0) + 1;
-                if (this._typewriterTickCount % 8 === 0 || buffer.length === 0) {
+                if (this._typewriterTickCount % 8 === 0 || !this._streamTextBuffer) {
                     block.segments = this.splitMessageContent(block.content);
                     msg.segments = this.splitMessageContent(msg.content);
                 }
@@ -4203,8 +4235,9 @@ formatMessage(content, index) {
     },
 
     flushStreamTextBuffer() {
-        if (this._streamTargetMsg && this._streamTextBuffer) {
-            const block = this.getBlockForMsg(this._streamTargetMsg, 'text');
+        if (!this._streamTargetMsg) return;
+        const block = this.getBlockForMsg(this._streamTargetMsg, 'text');
+        if (this._streamTextBuffer) {
             if (block) {
                 const MAX_TEXT_CONTENT = 150000;
                 if (block.content.length < MAX_TEXT_CONTENT) {
@@ -4212,16 +4245,18 @@ formatMessage(content, index) {
                 } else if (!block.content.endsWith('\n... (Truncated)')) {
                     block.content += '\n... (Truncated)';
                 }
-                block.segments = this.splitMessageContent(block.content);
                 if (this._streamTargetMsg.pure_content.length < MAX_TEXT_CONTENT) {
                     this._streamTargetMsg.pure_content += this._streamTextBuffer;
                 }
                 this._streamTargetMsg.content += this._streamTextBuffer;
-                this._streamTargetMsg.segments = this.splitMessageContent(this._streamTargetMsg.content);
             }
             this._streamTextBuffer = '';
-            this.requestScrollToBottom();
         }
+        if (block) {
+            block.segments = this.splitMessageContent(block.content);
+            this._streamTargetMsg.segments = this.splitMessageContent(this._streamTargetMsg.content);
+        }
+        this.requestScrollToBottom();
     },
 
 
@@ -4339,7 +4374,7 @@ formatMessage(content, index) {
             if (name && !last.name) last.name = name;
             return last;
         }
-        const newBlock = { type, id, name, content: '', args: '', data: null };
+        const newBlock = { type, id, name, content: '', args: '', data: null, segments: null };
         msg.displayBlocks.push(newBlock);
 
         // 🔥 关键：添加新块后立即裁剪，只保留最后 MAX_RENDERED_BLOCKS 个块
@@ -4758,9 +4793,11 @@ formatMessage(content, index) {
           qcSettings: this.qcSettings,
           dsSettings: this.dsSettings,
           localEnvSettings: this.localEnvSettings,
+          wslSettings: this.wslSettings,
           ocSettings: this.ocSettings,
           HASettings: this.HASettings,
           chromeMCPSettings: this.chromeMCPSettings,
+          localAppControlSettings: this.localAppControlSettings,
           sqlSettings: this.sqlSettings,
           KBSettings: this.KBSettings,
           textFiles: cleanFiles(this.textFiles),
@@ -4783,6 +4820,7 @@ formatMessage(content, index) {
           behaviorSettings: this.behaviorSettings,
           VRMConfig: this.VRMConfig,
           THAConfig: this.THAConfig,
+          SoulxConfig: this.SoulxConfig,
           comfyuiServers: this.comfyuiServers,
           comfyuiAPIkey: this.comfyuiAPIkey,
           workflows: this.workflows,
@@ -5574,7 +5612,7 @@ formatMessage(content, index) {
         'tencent': 'https://api.lkeap.cloud.tencent.com/v1',
       }
       
-      if (value !== 'custom' && value !== 'customAnthropic' ) {
+      if (value !== 'custom' && value !== 'customAnthropic' && value !== 'OpenAIResponses') {
         this.newProviderTemp.url = defaultUrls[value] || ''
       }
       if (value === 'Ollama') {
@@ -6166,7 +6204,7 @@ formatMessage(content, index) {
     },
     // 在 methods 中添加
     t(key) {
-      return this.translations[this.currentLanguage][key] || this.translations[this.currentLanguage]['en-US'] || key;
+      return this.translations[this.currentLanguage][key] || (this.translations['en-US'] && this.translations['en-US'][key]) || key;
     },
     async handleSystemLanguageChange(val) {
       this.systemSettings.language = val;
@@ -7112,6 +7150,13 @@ formatMessage(content, index) {
           }
 
           const { dims } = await resp.json();
+          // 编辑时维度变化警告：更换 provider/model 可能导致已有记忆与 faiss 维度不匹配
+          if (this.newMemory.id && oldMemory && oldMemory.embedding_dims && dims !== oldMemory.embedding_dims) {
+            showNotification(
+              `${this.t('embeddingDimsChanged') || 'Embedding dimension changed'}: ${oldMemory.embedding_dims} → ${dims}. ${this.t('existingMemoriesPreserved') || 'Existing memories are preserved but may need re-vectorization.'}`,
+              'warning'
+            );
+          }
           memory.embedding_dims = dims;
           await this.autoSaveSettings();          // 真正落盘
         } catch (e) {
@@ -8304,7 +8349,6 @@ handleCreateSlackSeparator(val) {
     checkMobile() {
       this.isMobile = window.innerWidth <= 768;
       this.isAssistantMode = window.innerWidth <= 350 && window.innerHeight <= 820;
-      this.isCapsuleMode = window.innerWidth <= 220 && window.innerHeight <= 100;
       if (this.isMobile) {
         this.MoreButtonDict = this.smallMoreButtonDict;
       }
@@ -8568,7 +8612,7 @@ handleCreateSlackSeparator(val) {
             url = url.slice(0, -3);
           }
         }
-        else if (provider.vendor === 'customAnthropic'){
+        else if (provider.vendor === 'customAnthropic' || provider.vendor === 'OpenAIResponses'){
           url = provider.url;
         }
         else {
@@ -9058,28 +9102,40 @@ handleCreateSlackSeparator(val) {
       reader.readAsText(file); // 读取文件内容
     },
 
+    _sanitizeCardText(raw, maxLen = 100 * 1024) {
+      if (typeof raw !== 'string') return raw || '';
+      // 移除破坏 JSON / API 传输的控制字符（保留换行、回车、制表符）
+      let cleaned = raw.replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '');
+      if (cleaned.length > maxLen) {
+        console.warn(`[_sanitizeCardText] 字段过长 ${cleaned.length} > ${maxLen}，已截断`);
+        cleaned = cleaned.substring(0, maxLen);
+      }
+      return cleaned;
+    },
+
     importMemoryData(jsonData) {
       // 兼容 V2/V3：统一抽出 data
       const data = jsonData.data || jsonData;
+      const s = this._sanitizeCardText.bind(this);
 
       this.newMemory = {
         ...this.newMemory,                      // 保持 providerId 等旧字段
-        name: data.name || '',
-        description: data.description || '',
+        name: s(data.name).substring(0, 512),   // 名称限制 512 字符
+        description: s(data.description),
         avatar: data.avatar || '',
-        personality: data.personality || '',
-        mesExample: data.mes_example || '',
-        systemPrompt: data.system_prompt || '',
-        firstMes: data.first_mes || '',
+        personality: s(data.personality),
+        mesExample: s(data.mes_example),
+        systemPrompt: s(data.system_prompt),
+        firstMes: s(data.first_mes),
         alternateGreetings: Array.isArray(data.alternate_greetings)
-          ? data.alternate_greetings
+          ? data.alternate_greetings.map(g => s(g))
           : [''],
         characterBook:
           Array.isArray(data.character_book?.entries) &&
           data.character_book.entries.length
             ? data.character_book.entries.map(e => ({
-                keysRaw: (e.keys || []).join('\n'),
-                content: e.content || ''
+                keysRaw: s((e.keys || []).join('\n')),
+                content: s(e.content)
               }))
             : [{ keysRaw: '', content: '' }]
       };
@@ -10448,6 +10504,32 @@ processMarkdownStreamForTTS(message, deltaText, isFinal = false) {
         const offset = message.chunks_voice.filter(v => v.startsWith('danmaku_vrm_silent:')).length;
         const vrmIndex = index - offset; // 计算发给 VRM 的虚拟索引
 
+        const markChunkAsPlayablePlaceholder = (metadata = {}) => {
+            message.audioChunks[index] = {
+                url: null,
+                expressions: chunk_expressions,
+                text: chunk_text,
+                index,
+                ...metadata
+            };
+        };
+
+        if (!chunk_text) {
+            // Tags such as <user=... love=...> may become an empty TTS chunk
+            // after expression/status metadata is stripped. Do not POST empty
+            // text to /tts; enqueue a silent placeholder so playback can advance.
+            if (chunk_expressions.length > 0 && this.ttsWebSocket && (this.vrmOnline || this.vtsOnline)) {
+                const cmd = JSON.stringify({
+                    type: 'startSpeaking',
+                    data: { chunkIndex: index, text: '', voice: 'silence', expressions: chunk_expressions }
+                });
+                this.ttsWebSocket.send(cmd);
+            }
+            markChunkAsPlayablePlaceholder({ _silent: true });
+            this.checkAudioPlayback();
+            return;
+        }
+
         try {
             if (voice === 'silence') {
                 // 静音块走文本通道发指令
@@ -10468,10 +10550,28 @@ processMarkdownStreamForTTS(message, deltaText, isFinal = false) {
                 if (response.ok) {
                     await this._streamTTSResponse(response, message, index, chunk_expressions, chunk_text, vrmIndex, isVrmSilent);
                     this.checkAudioPlayback();
+                } else {
+                    console.warn(`TTS chunk ${index} returned ${response.status}, skipping`);
+                    message.audioChunks[index] = {
+                        url: null,
+                        expressions: chunk_expressions,
+                        text: chunk_text,
+                        index,
+                        _failed: true
+                    };
+                    this.checkAudioPlayback();
                 }
             }
         } catch (error) {
             console.error(`TTS Chunk ${index} error:`, error);
+            message.audioChunks[index] = {
+                url: null,
+                expressions: chunk_expressions,
+                text: chunk_text,
+                index,
+                _failed: true
+            };
+            this.checkAudioPlayback();
         }
     },
 
@@ -10679,6 +10779,8 @@ processMarkdownStreamForTTS(message, deltaText, isFinal = false) {
                         this.TTSrunning = false; 
                     }
                     lastMessage._ttsRunning = false;
+                    // 全部播完后，把进度归位到第一块，UI 显示 1/totalChunks 而非越界
+                    lastMessage.currentChunk = 0;
                     try { fetch('/api/overlay/danmaku/clear', { method: 'POST' }).catch(()=>{}); } catch(e){}
                     if (resolve) resolve();
                     return;
@@ -10692,6 +10794,7 @@ processMarkdownStreamForTTS(message, deltaText, isFinal = false) {
                             this.TTSrunning = false; 
                         }
                         lastMessage._ttsRunning = false;
+                        lastMessage.currentChunk = 0;
                         try { fetch('/api/overlay/danmaku/clear', { method: 'POST' }).catch(()=>{}); } catch(e){}
                         if (resolve) resolve();
                         return;
@@ -10707,6 +10810,23 @@ processMarkdownStreamForTTS(message, deltaText, isFinal = false) {
         const rawVoice = lastMessage.chunks_voice[currentIndex] || '';
         const isVrmSilent = rawVoice.startsWith('danmaku_vrm_silent:');
         const actualVoice = isVrmSilent ? rawVoice.replace('danmaku_vrm_silent:', '') : rawVoice;
+
+        // --- 防御：合成的占位失败块直接跳过，避免 queue 死等 ---
+        if (audioChunk && audioChunk._failed) {
+            console.warn(`Skipping failed TTS chunk ${currentIndex}`);
+            lastMessage.currentChunk++;
+            setTimeout(() => this.checkAudioPlayback(message, resolve), 0);
+            return;
+        }
+
+        // Silent/metadata-only chunks intentionally have no audio URL. They still
+        // occupy a queue slot so later chunks keep their original indices.
+        if (audioChunk && !audioChunk.url) {
+            lastMessage.currentChunk++;
+            setTimeout(() => this.checkAudioPlayback(message, resolve), 0);
+            return;
+        }
+
         
         // 计算偏移
         const offset = lastMessage.chunks_voice.filter(v => v.startsWith('danmaku_vrm_silent:')).length;
@@ -10883,6 +11003,8 @@ processMarkdownStreamForTTS(message, deltaText, isFinal = false) {
 
     // 停止所有正在播放的音频
     stopAllAudioPlayback() {
+      // --- 与 sendMessage 入口对齐：任何调用本函数的路径都强制释放弹幕队列锁 ---
+      this.TTSrunning = false;
       // --- 核心修复 1：给所有消息打上"终止循环"的标记 ---
       this.messages.forEach(message => {
         message.audioAborted = true; 
@@ -11486,6 +11608,8 @@ processMarkdownStreamForTTS(message, deltaText, isFinal = false) {
       return this.localEnvSettings.permissionMode === 'goal';
     } else if (engine === 'ds') {
       return this.dsSettings.permissionMode === 'goal';
+    } else if (engine === 'wsl') {
+      return this.wslSettings.permissionMode === 'goal';
     } else {
       return this.acpSettings.permissionMode === 'goal';
     }
@@ -11648,6 +11772,175 @@ processMarkdownStreamForTTS(message, deltaText, isFinal = false) {
         console.error('停止THA失败:', error);
       }
     }
+  },
+
+  async startSoulx() {
+    if (this.isSoulxStarting) return;
+    if (this.isElectron) {
+      this.SoulxConfig.name = 'default';
+      await this.autoSaveSettings();
+      try {
+        this.isSoulxStarting = true;
+        const windowConfig = {
+          width: this.SoulxConfig.windowWidth,
+          height: this.SoulxConfig.windowHeight,
+        };
+        await window.electronAPI.startSoulxWindow(windowConfig);
+      } catch (error) {
+        console.error('启动SoulX失败:', error);
+      } finally {
+        this.isSoulxStarting = false;
+      }
+    } else {
+      window.open(`${this.partyURL}/soulx.html`, '_blank');
+    }
+  },
+
+  async startSoulxweb() {
+    if (this.isElectron) {
+      window.electronAPI.openExternal(`${this.partyURL}/soulx.html`);
+    } else {
+      window.open(`${this.partyURL}/soulx.html`, '_blank');
+    }
+  },
+
+  async stopSoulx() {
+    if (this.isElectron) {
+      try {
+        await window.electronAPI.stopSoulxWindow();
+      } catch (error) {
+        console.error('停止SoulX失败:', error);
+      }
+    }
+  },
+
+  async loadSoulxImages() {
+    try {
+      const res = await fetch('/get_soulx_images');
+      const data = await res.json();
+      if (data.success) {
+        this.SoulxConfig.images = data.images || [];
+        // 旧版单图(base64存SQLite)自动迁移到多图管理
+        if (this.SoulxConfig.images.length === 0 && this.SoulxConfig.condImage) {
+          await this.migrateLegacySoulxImage();
+        }
+        // 选中项失效时回退到第一张
+        const ids = this.SoulxConfig.images.map(i => i.id);
+        if (this.SoulxConfig.selectedImageId && !ids.includes(this.SoulxConfig.selectedImageId)) {
+          this.SoulxConfig.selectedImageId = ids[0] || '';
+          await this.autoSaveSettings();
+        }
+      }
+    } catch (error) {
+      console.error('加载SoulX参考图列表失败:', error);
+    }
+  },
+
+  async migrateLegacySoulxImage() {
+    try {
+      const byteString = atob(this.SoulxConfig.condImage);
+      const bytes = new Uint8Array(byteString.length);
+      for (let i = 0; i < byteString.length; i++) bytes[i] = byteString.charCodeAt(i);
+      const blob = new Blob([bytes], { type: 'image/png' });
+      const formData = new FormData();
+      formData.append('file', blob, 'legacy.png');
+      formData.append('display_name', '默认形象');
+      const response = await fetch('/upload_soulx_image', { method: 'POST', body: formData });
+      const result = await response.json();
+      if (result.success) {
+        this.SoulxConfig.images = [result.image];
+        this.SoulxConfig.selectedImageId = result.image.id;
+        this.SoulxConfig.condImage = '';
+        await this.autoSaveSettings();
+      }
+    } catch (error) {
+      console.error('迁移旧版SoulX参考图失败:', error);
+    }
+  },
+
+  async uploadSoulxImage() {
+    if (!this.newSoulxImage.file) {
+      showNotification('请先选择图片文件', 'error');
+      return;
+    }
+    const formData = new FormData();
+    formData.append('file', this.newSoulxImage.file);
+    formData.append('display_name', this.newSoulxImage.displayName.trim() || this.newSoulxImage.name.replace(/\.[^.]+$/, ''));
+
+    try {
+      const response = await fetch('/upload_soulx_image', { method: 'POST', body: formData });
+      const result = await response.json();
+      if (result.success) {
+        this.SoulxConfig.images.push(result.image);
+        this.SoulxConfig.selectedImageId = result.image.id;
+        this.cancelSoulxImageUpload();
+        await this.autoSaveSettings();
+        showNotification('参考图上传成功');
+      } else {
+        showNotification(`上传失败: ${result.message}`, 'error');
+      }
+    } catch (error) {
+      console.error('上传SoulX参考图失败:', error);
+      showNotification('上传失败，请检查网络连接', 'error');
+    }
+  },
+
+  async deleteSoulxImage(imageId) {
+    try {
+      const img = this.SoulxConfig.images.find(i => i.id === imageId);
+      if (img && img.default) {
+        showNotification('默认形象不可删除', 'warning');
+        return;
+      }
+      const response = await fetch(`/delete_soulx_image/${imageId}`, { method: 'DELETE' });
+      const result = await response.json();
+      if (result.success) {
+        const idx = this.SoulxConfig.images.findIndex(i => i.id === imageId);
+        if (idx !== -1) this.SoulxConfig.images.splice(idx, 1);
+        if (this.SoulxConfig.selectedImageId === imageId) {
+          this.SoulxConfig.selectedImageId = this.SoulxConfig.images.length > 0 ? this.SoulxConfig.images[0].id : '';
+        }
+        await this.autoSaveSettings();
+        showNotification('参考图已删除');
+      } else {
+        showNotification(`删除失败: ${result.message}`, 'error');
+      }
+    } catch (error) {
+      console.error('删除SoulX参考图失败:', error);
+      showNotification('删除失败，请稍后再试', 'error');
+    }
+  },
+
+  handleSoulxImageFileDrop(event) {
+    const files = event.dataTransfer.files;
+    if (files.length > 0 && files[0].type.startsWith('image/')) {
+      this.newSoulxImage.file = files[0];
+      this.newSoulxImage.name = files[0].name;
+      if (!this.newSoulxImage.displayName) {
+        this.newSoulxImage.displayName = files[0].name.replace(/\.[^.]+$/, '');
+      }
+    }
+  },
+
+  browseSoulxImageFile() {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = 'image/*';
+    input.onchange = (e) => {
+      if (e.target.files.length > 0) {
+        this.newSoulxImage.file = e.target.files[0];
+        this.newSoulxImage.name = e.target.files[0].name;
+        if (!this.newSoulxImage.displayName) {
+          this.newSoulxImage.displayName = e.target.files[0].name.replace(/\.[^.]+$/, '');
+        }
+      }
+    };
+    input.click();
+  },
+
+  cancelSoulxImageUpload() {
+    this.newSoulxImage = { file: null, name: '', displayName: '' };
+    this.showSoulxImageDialog = false;
   },
 
   async uploadTHAModel() {
@@ -11972,9 +12265,49 @@ copySubtitleOverlayEndpoint(){
   });
 },
 
+copyMinimalEndpoint(){
+  const url = this.partyURL + '/minimal.html';
+  navigator.clipboard.writeText(url).then(() => {
+    if(typeof showNotification === 'function') showNotification(this.t('copySuccess') || 'Copied!', 'success');
+  }).catch(() => {
+    if(typeof showNotification === 'function') showNotification('Copy failed', 'error');
+  });
+},
+
+copyIslandEndpoint(){
+  const url = this.partyURL + '/island.html';
+  navigator.clipboard.writeText(url).then(() => {
+    if(typeof showNotification === 'function') showNotification(this.t('copySuccess') || 'Copied!', 'success');
+  }).catch(() => {
+    if(typeof showNotification === 'function') showNotification('Copy failed', 'error');
+  });
+},
+
+  hasActiveTTSPlayback() {
+    return Boolean(
+      this.isOmniPlaying ||
+      this.readState?.isPlaying ||
+      (this.messages || []).some(message => {
+        if (!message) return false;
+        const audio = message._currentAudio;
+        const audioPlaying = audio && typeof audio.paused === 'boolean' && !audio.paused;
+        return message._ttsRunning || message.isPlaying || audioPlaying;
+      })
+    );
+  },
+
 // 处理弹幕队列 - 新版
   async processDanmuQueue() {
     try {
+      const hasStaleTTSLock = this.TTSrunning &&
+          this.ttsSettings.enabled &&
+          !this.hasActiveTTSPlayback();
+
+      if (hasStaleTTSLock) {
+        console.warn('Detected stale TTS lock before processing danmu queue; releasing it.');
+        this.TTSrunning = false;
+      }
+
       // 基础检查 (保持不变)
       if (!this.isLiveRunning || this.danmu.length === 0 || this.isTyping || 
           (this.TTSrunning && this.ttsSettings.enabled) || this.isProcessingDanmu) {
@@ -12379,6 +12712,416 @@ copySubtitleOverlayEndpoint(){
       }
     }
     this.autoSaveSettings();
+  },
+
+  async toggleLocalAppControl() {
+    await this.autoSaveSettings();
+    if (this.localAppControlSettings.enabled) {
+      await this.syncAppConnections();
+    }
+  },
+
+  async syncAppConnections() {
+    try {
+      const response = await fetch('/app-cdp-status');
+      if (response.ok) {
+        const data = await response.json();
+        const livePorts = new Set((data.connections || []).map(c => c.port));
+        let changed = false;
+        for (const appId of Object.keys(this.localAppControlSettings.connectedApps)) {
+          const conn = this.localAppControlSettings.connectedApps[appId];
+          if (!livePorts.has(conn.port)) {
+            delete this.localAppControlSettings.connectedApps[appId];
+            changed = true;
+          }
+        }
+        if (changed) {
+          await this.autoSaveSettings();
+        }
+      }
+    } catch (e) {
+      console.error('同步连接状态失败:', e);
+    }
+  },
+
+  async smartConnectApp(app) {
+    if (!this.isElectron || !window.electronAPI) {
+      this.connectingAppId = null;
+      showNotification('需要 Electron 环境', 'error');
+      return;
+    }
+    if (this.connectingAppId) return; // 已有应用在连接中
+    this.connectingAppId = app.id;
+    console.log(`[smartConnect] 开始连接 ${app.name}, port=${app.cdpPort || this.localAppControlSettings.nextPort}, forceNewInstance=${this.localAppControlSettings.forceNewInstance}`);
+    showNotification(`正在连接 ${app.name}…`, 'info');
+    const port = app.cdpPort || this.localAppControlSettings.nextPort;
+
+    // 1. 先试试直接连接（端口可能已经开着）
+    try {
+      const resp = await fetch('/connect-app-cdp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port: port, appId: app.id, appName: app.name })
+      });
+      if (resp.ok) {
+        const d = await resp.json();
+        if (d.success) {
+          console.log(`[smartConnect] ${app.name} 直连成功 (port=${port})`);
+          this.localAppControlSettings.connectedApps[app.id] = {
+            appId: app.id, appName: app.name, port: port,
+            targets: d.targets || [], usableCount: d.usableCount || 0,
+            activeWsUrl: d.activeWsUrl || null, status: 'connected'
+          };
+          if (!app.cdpPort) { app.cdpPort = port; this.localAppControlSettings.nextPort = port + 1; }
+          app.isRunning = true;
+          await this.autoSaveSettings();
+          showNotification(this.t('success_connect_app'));
+          this.connectingAppId = null;
+          return;
+        }
+      }
+    } catch (e) {}
+    console.log(`[smartConnect] ${app.name} 直连失败, 准备杀掉残留进程并启动调试`);
+
+    // 2. 直连失败，杀掉残留进程后启动调试
+    try { await window.electronAPI.quitAppProcess({ pid: app.pid || 0, path: app.path }); } catch (e) {}
+    app.isRunning = false;
+    app.pid = 0;
+    await new Promise(r => setTimeout(r, 2500));
+
+    app.cdpPort = port;
+    this.localAppControlSettings.nextPort = port + 1;
+
+    console.log(`[smartConnect] ${app.name} 正在启动调试端口 (path=${app.path}, port=${port})`);
+    const launchResult = await window.electronAPI.launchAppWithDebugging({
+      path: app.path, port: port,
+      forceNewInstance: this.localAppControlSettings.forceNewInstance
+    });
+    app.isRunning = !!launchResult?.success;
+    app.pid = launchResult?.pid || app.pid;
+    console.log(`[smartConnect] ${app.name} 启动结果: success=${!!launchResult?.success}, pid=${launchResult?.pid}, error=${launchResult?.error || 'none'}`);
+
+    if (!launchResult?.success) {
+      this.connectingAppId = null;
+      let msg = `${app.name}: 无法开启调试端口，该应用可能不支持 CDP 远程调试`;
+      if (!this.localAppControlSettings.forceNewInstance) {
+        msg += '，可尝试开启「开启新实例（独立用户数据）」开关后重试';
+      }
+      showNotification(msg, 'error');
+      return;
+    }
+
+    // 3. 轮询连接，最多 3 次
+    console.log(`[smartConnect] ${app.name} 启动成功, 开始轮询连接 CDP (最多3次)`);
+    for (let i = 0; i < 3; i++) {
+      await new Promise(r => setTimeout(r, 1000));
+      try {
+        const resp = await fetch('/connect-app-cdp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ port: port, appId: app.id, appName: app.name })
+        });
+        if (resp.ok) {
+          const d = await resp.json();
+          if (d.success) {
+            console.log(`[smartConnect] ${app.name} 轮询第${i+1}次连接成功 (port=${port})`);
+            this.localAppControlSettings.connectedApps[app.id] = {
+              appId: app.id, appName: app.name, port: port,
+              targets: d.targets || [], usableCount: d.usableCount || 0,
+              activeWsUrl: d.activeWsUrl || null, status: 'connected'
+            };
+            await this.autoSaveSettings();
+            showNotification(this.t('success_connect_app'));
+            this.connectingAppId = null;
+            return;
+          }
+        }
+      } catch (e) {}
+    }
+    this.connectingAppId = null;
+    let msg = `${app.name}: 连接超时，请确认应用支持 CDP 调试`;
+    if (!this.localAppControlSettings.forceNewInstance) {
+      msg += '，可尝试开启「开启新实例（独立用户数据）」开关后重试';
+    }
+    showNotification(msg, 'error');
+  },
+
+  async scanLocalApps() {
+    this.localAppControlSettings.scanning = true;
+    showNotification('正在扫描本地应用，这可能需要十几秒…', 'info');
+    try {
+      const response = await fetch('/scan-local-apps', { method: 'POST' });
+      if (response.ok) {
+        const data = await response.json();
+        // 合并手动添加的应用（排在前面，去重）
+        const scannedIds = new Set((data.apps || []).map(a => (a.path || '').toLowerCase()));
+        const manualApps = (this.localAppControlSettings.manualApps || []).filter(a => {
+          return !scannedIds.has((a.path || '').toLowerCase());
+        });
+        this.localAppControlSettings.scannedApps = [...manualApps, ...(data.apps || [])];
+        const types = {};
+        for (const a of data.apps) { types[a.appType] = (types[a.appType] || 0) + 1; }
+        const typeStr = Object.entries(types).map(([k,v]) => `${k}=${v}`).join(' ');
+        showNotification(this.t('success_scan_apps').replace('{count}', data.apps.length) + ` (${typeStr})`);
+      } else { showNotification(this.t('error_launch_app'), 'error'); }
+    } catch (e) {
+      console.error('扫描本地应用失败:', e);
+      showNotification(this.t('error_launch_app'), 'error');
+    } finally { this.localAppControlSettings.scanning = false; }
+    this.autoSaveSettings();
+  },
+
+  async addManualApp() {
+    let path = (this.manualAppInput || '').trim();
+    path = path.replace(/^["']|["']$/g, '');
+    if (!path) return showNotification('请输入应用路径', 'warning');
+    const existing = (this.localAppControlSettings.manualApps || []).find(a => a.path.toLowerCase() === path.toLowerCase());
+    if (existing) return showNotification('该路径已添加', 'warning');
+    // 已在扫描结果中，无需手动添加
+    const alreadyScanned = (this.localAppControlSettings.scannedApps || []).find(a => a.path.toLowerCase() === path.toLowerCase());
+    if (alreadyScanned) return showNotification('该应用已在列表中', 'warning');
+    try {
+      const resp = await fetch('/validate-app-path', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }) });
+      if (!resp.ok) { showNotification('验证请求失败', 'error'); return; }
+      const d = await resp.json();
+      if (!d.valid) { showNotification(`无法识别为可用应用: ${d.error}`, 'error'); return; }
+      const app = { id: 'manual_' + Date.now(), name: d.name || path.split('\\').pop().replace('.exe',''), path: path, version: d.version || '', appType: d.appType || 'chromium', isElectron: d.appType === 'electron', isRunning: false, pid: 0, _manual: true };
+      if (!this.localAppControlSettings.manualApps) this.localAppControlSettings.manualApps = [];
+      this.localAppControlSettings.manualApps.push(app);
+      this.localAppControlSettings.scannedApps = [app, ...(this.localAppControlSettings.scannedApps || [])];
+      this.manualAppInput = '';
+      showNotification(`已添加 ${app.name}`);
+      this.autoSaveSettings();
+    } catch (e) { showNotification('验证失败: ' + e.message, 'error'); }
+  },
+
+  removeManualApp(app) {
+    if (!app._manual) return;
+    this.localAppControlSettings.manualApps = (this.localAppControlSettings.manualApps || []).filter(a => a.path !== app.path);
+    this.localAppControlSettings.scannedApps = (this.localAppControlSettings.scannedApps || []).filter(a => !a._manual || a.path !== app.path);
+    if (this.isAppConnected(app)) { delete this.localAppControlSettings.connectedApps[app.id]; }
+    this.autoSaveSettings();
+    showNotification('已移除');
+  },
+
+  async launchAppWithCDP(app) {
+    if (!this.isElectron || !window.electronAPI) return;
+    try {
+      const port = this.localAppControlSettings.nextPort;
+      const result = await window.electronAPI.launchAppWithDebugging({ path: app.path, port: port });
+      if (result && result.success) {
+        app.isRunning = true;
+        app.cdpPort = port;
+        this.localAppControlSettings.nextPort = port + 1;
+        showNotification(this.t('success_launch_app'));
+      } else {
+        showNotification(this.t('error_launch_app'), 'error');
+      }
+    } catch (e) {
+      console.error('启动应用失败:', e);
+      showNotification(this.t('error_launch_app'), 'error');
+    }
+    this.autoSaveSettings();
+  },
+
+  async connectToApp(app) {
+    if (!app.cdpPort) {
+      app.cdpPort = this.localAppControlSettings.nextPort;
+      this.localAppControlSettings.nextPort = app.cdpPort + 1;
+    }
+    try {
+      const response = await fetch('/connect-app-cdp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port: app.cdpPort, appId: app.id, appName: app.name })
+      });
+      if (response.ok) {
+        const data = await response.json();
+        if (!data.success) {
+          showNotification(this.t('error_connect_app') + ': ' + (data.error || ''), 'error');
+          return;
+        }
+        this.localAppControlSettings.connectedApps[app.id] = {
+          appId: app.id,
+          appName: app.name,
+          port: app.cdpPort,
+          targets: data.targets || [],
+          usableCount: data.usableCount || 0,
+          activeWsUrl: data.activeWsUrl || null,
+          status: 'connected'
+        };
+        app.isRunning = true;
+        await this.autoSaveSettings();
+        showNotification(this.t('success_connect_app'));
+      } else {
+        showNotification(this.t('error_connect_app'), 'error');
+      }
+    } catch (e) {
+      console.error('连接应用失败:', e);
+      showNotification(this.t('error_connect_app'), 'error');
+    }
+  },
+
+  async disconnectFromApp(app) {
+    const conn = this.localAppControlSettings.connectedApps[app.id];
+    const port = conn ? conn.port : app.cdpPort;
+    if (!port) {
+      showNotification(this.t('error_disconnect_app'), 'error');
+      return;
+    }
+    try {
+      const response = await fetch('/disconnect-app-cdp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port: port, appId: app.id })
+      });
+      if (response.ok) {
+        delete this.localAppControlSettings.connectedApps[app.id];
+        await this.autoSaveSettings();
+        showNotification(this.t('success_disconnect_app'));
+      } else {
+        showNotification(this.t('error_disconnect_app'), 'error');
+      }
+    } catch (e) {
+      console.error('断开应用失败:', e);
+      showNotification(this.t('error_disconnect_app'), 'error');
+    }
+  },
+
+  async quitLocalApp(app) {
+    if (!this.isElectron || !window.electronAPI) return;
+    // If connected, disconnect from CDP backend first
+    if (this.isAppConnected(app)) {
+      try {
+        await fetch('/disconnect-app-cdp', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ port: this.localAppControlSettings.connectedApps[app.id]?.port, appId: app.id })
+        });
+      } catch (e) {}
+    }
+    try {
+      const result = await window.electronAPI.quitAppProcess({ pid: app.pid, path: app.path });
+      if (result && result.success) {
+        app.isRunning = false;
+        app.pid = 0;
+        delete this.localAppControlSettings.connectedApps[app.id];
+        showNotification(this.t('success_quit_app'));
+      } else {
+        showNotification(this.t('error_quit_app'), 'error');
+      }
+    } catch (e) {
+      console.error('退出应用失败:', e);
+      showNotification(this.t('error_quit_app'), 'error');
+    }
+    this.autoSaveSettings();
+  },
+
+  isAppConnected(app) {
+    return !!this.localAppControlSettings.connectedApps[app.id];
+  },
+
+  getAppPort(app) {
+    const conn = this.localAppControlSettings.connectedApps[app.id];
+    return conn ? conn.port : (app.cdpPort || '');
+  },
+
+  getAppPages(app) {
+    const conn = this.localAppControlSettings.connectedApps[app.id];
+    if (!conn || !conn.targets) return [];
+    return conn.targets.filter(t => t.webSocketDebuggerUrl && !['worker', 'service_worker', 'shared_worker'].includes(t.type));
+  },
+
+  async selectAppPage(app, page) {
+    if (!page.id) return;
+    const conn = this.localAppControlSettings.connectedApps[app.id];
+    if (!conn) return;
+    try {
+      const response = await fetch('/switch-external-target', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port: conn.port, targetId: page.id })
+      });
+      if (response.ok) {
+        const data = await response.json();
+        if (data.success) {
+          conn.activeWsUrl = page.webSocketDebuggerUrl;
+          showNotification('已切换 target');
+        }
+      }
+    } catch (e) {
+      console.error('切换 target 失败:', e);
+    }
+  },
+
+  async refreshAppTargets(app) {
+    const conn = this.localAppControlSettings.connectedApps[app.id];
+    if (!conn) return;
+    try {
+      const response = await fetch('/refresh-external-targets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port: conn.port })
+      });
+      if (response.ok) {
+        const data = await response.json();
+        if (data.success && data.targets) {
+          conn.targets = data.targets;
+        }
+      }
+    } catch (e) {
+      console.error('刷新 targets 失败:', e);
+    }
+  },
+
+  async screenshotApp(app) {
+    try {
+      const response = await fetch('/execute-external-cdp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port: this.getAppPort(app), method: 'Page.captureScreenshot', params: {} })
+      });
+      if (response.ok) {
+        showNotification('截图成功');
+      }
+    } catch (e) {
+      console.error('截图失败:', e);
+    }
+  },
+
+  async snapshotApp(app) {
+    try {
+      const response = await fetch('/execute-external-cdp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port: this.getAppPort(app), method: 'Runtime.evaluate', params: { expression: 'document.body.innerText', returnByValue: true } })
+      });
+      if (response.ok) {
+        showNotification('快照成功');
+      }
+    } catch (e) {
+      console.error('快照失败:', e);
+    }
+  },
+
+  async executeJSInApp(app) {
+    const conn = this.localAppControlSettings.connectedApps[app.id];
+    if (!conn || !conn.wsUrl) {
+      showNotification('请先选择应用页面', 'warning');
+      return;
+    }
+    try {
+      const response = await fetch('/execute-external-cdp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ port: this.getAppPort(app), method: 'Runtime.evaluate', params: { expression: '1 + 1', returnByValue: true } })
+      });
+      if (response.ok) {
+        showNotification('执行成功');
+      }
+    } catch (e) {
+      console.error('执行JS失败:', e);
+    }
   },
 
   async changeSqlEnabled() {
@@ -14166,16 +14909,24 @@ isTargetPlatform(behavior, platformKey) {
       window.electronAPI.windowAction('show');
     }
   },
-  async toggleCapsuleMode() {
-    this.activeMenu = 'home';
-    this.isPttMode = false;
-    if (this.isCapsuleMode && !this.isMac) {
-      window.electronAPI.windowAction('maximize') // 恢复默认大小
-    } else{
-      window.electronAPI.toggleWindowSize(210, 80);
+  async toggleDynamicIsland() {
+    if (!this.isDynamicIsland) {
+      if (isElectron && window.electronAPI.openIslandWindow) {
+        window.electronAPI.openIslandWindow();
+        this.isDynamicIsland = true;
+        if (window.electronAPI.onIslandWindowClosed) {
+          window.electronAPI.onIslandWindowClosed(() => {
+            this.isDynamicIsland = false;
+          });
+        }
+      }
+    } else {
+      if (isElectron && window.electronAPI.closeIslandWindow) {
+        window.electronAPI.closeIslandWindow();
+      }
+      this.isDynamicIsland = false;
     }
     this.sidePanelOpen = false;
-    this.isCapsuleMode = !this.isCapsuleMode;
   },
   toggleMinimalMode() {
     if (!this.isMinimalMode) {
@@ -15744,6 +16495,13 @@ clearSegments() {
     if (chatArea) chatArea.style.width = '';
     if (sidePanel) sidePanel.style.width = '';
 
+    if (!this.isResizing && this.sidePanelWidth > 0 && this.sidePanelWidth < 100) {
+      this.savedSidePanelWidth = this.sidePanelWidth;
+    }
+    if (this.isResizing) {
+      this.savedSidePanelWidth = null;
+    }
+
     this.sidePanelOpen = false;
     this.chatAreaOpen = true;
     this.chatAreaWidth = 100;
@@ -15778,8 +16536,14 @@ clearSegments() {
       this.sidePanelWidth = 100;
     } else {
       this.chatAreaOpen = true;
-      this.chatAreaWidth = 50;
-      this.sidePanelWidth = 50;
+      const saved = this.savedSidePanelWidth;
+      if (saved && saved > 0 && saved < 100) {
+        this.sidePanelWidth = saved;
+        this.chatAreaWidth = 100 - saved;
+      } else {
+        this.chatAreaWidth = 50;
+        this.sidePanelWidth = 50;
+      }
     }
     this.updatePanelWidths();
   },
@@ -15789,6 +16553,7 @@ clearSegments() {
   resetPanelSizes() {
     this.chatAreaWidth = 50;
     this.sidePanelWidth = 50;
+    this.savedSidePanelWidth = null;
     this.chatAreaOpen = true;
     this.sidePanelOpen = true;
     this.updatePanelWidths();
@@ -16228,11 +16993,19 @@ clearSegments() {
     // 新增记忆
     async addVectorRow() {
       if (!this.newVectorText.trim()) return
+      this.vectorLoading = true
       try {
         const mid = this.vectorDialogMemoryId
         const res = await fetch(`/memory/${mid}`, {
-          
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ new_text: this.newVectorText.trim() })
         })
+        if (!res.ok) throw new Error(await res.text())
+        this.newVectorText = ''
+        await this.loadVectorTable(mid)
+      } catch (e) {
+        showNotification(e.message, 'error')
       } finally {
         this.vectorLoading = false
       }
@@ -16240,7 +17013,7 @@ clearSegments() {
 
   startEditRow(tableIndex) {
     const row = this.vectorTable[tableIndex]
-    this.editRowIdx = row.idx
+    this.editRowUuid = row.uuid
     this.editRowText = row.text
     this.editRowVisible = true
   },
@@ -16248,7 +17021,7 @@ clearSegments() {
     if (!this.editRowText.trim()) return
     try {
       const mid = this.vectorDialogMemoryId
-      const res = await fetch(`/memory/${mid}/${this.editRowIdx}`, {
+      const res = await fetch(`/memory/${mid}/${this.editRowUuid}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ new_text: this.editRowText.trim() })
@@ -16260,10 +17033,12 @@ clearSegments() {
       showNotification(e.message, 'error')
     }
   },
-  async deleteVectorRow(idx) {
+  async deleteVectorRow(rowIndex) {
+    const uuid = this.vectorTable[rowIndex]?.uuid
+    if (!uuid) return
     try {
       const mid = this.vectorDialogMemoryId
-      const res = await fetch(`/memory/${mid}/${idx}`, { method: 'DELETE' })
+      const res = await fetch(`/memory/${mid}/${uuid}`, { method: 'DELETE' })
       if (!res.ok) throw new Error(await res.text())
       await this.loadVectorTable(mid)
     } catch (e) {
@@ -20171,6 +20946,11 @@ gotoAddExtension(){
       }
   },
 
+  connectToSoulx() {
+      this.activeMenu = 'deploy-bot';
+      this.subMenu = 'soulx_config';
+  },
+
   async checkAcpxStatus() {
     this.checkingAcpx = true
     try {
@@ -20388,6 +21168,154 @@ gotoAddExtension(){
         this.systemSettings.disclaimerAccepted = true;
         this.systemSettings.showDisclaimer = false;
         this.autoSaveSettings();
+      }
+    },
+
+    // ============================================================
+    // 账户管理方法
+    // ============================================================
+    async loadAccountList() {
+      if (!isElectron) return;
+      try {
+        const result = await window.electronAPI.accountsGetAll();
+        if (result) {
+          this.accountList = result.accounts;
+          this.isRootAccount = result.accounts.some(a => a.id === result.currentAccountId && a.type === 'root');
+          this.currentAccountInfo = result.accounts.find(a => a.id === result.currentAccountId) || null;
+        }
+      } catch (e) {
+        console.error('加载账户列表失败:', e);
+      }
+    },
+
+    async selectAccountDataPath() {
+      if (!isElectron) return;
+      try {
+        const result = await window.electronAPI.openDirectoryDialog();
+        if (result && result.filePaths && result.filePaths.length > 0) {
+          this.newAccountDataPath = result.filePaths[0];
+        }
+      } catch (e) {
+        console.error('选择目录失败:', e);
+      }
+    },
+
+    async confirmAddAccount() {
+      if (!this.newAccountDataPath) {
+        showNotification(this.t('pleaseSelectDataPath') || '请选择数据存储路径', 'warning');
+        return;
+      }
+
+      try {
+        const result = await window.electronAPI.accountsCreate(
+          this.newAccountName || null,
+          this.newAccountDataPath,
+          this.newAccountCloneFromRoot,
+          this.newAccountSetAsDefault
+        );
+
+        if (result.success) {
+          showNotification(this.t('accountCreated') || '新账户创建成功', 'success');
+          this.showAddAccountDialog = false;
+          this.newAccountName = '';
+          this.newAccountDataPath = '';
+          this.newAccountCloneFromRoot = true;
+          this.newAccountSetAsDefault = false;
+          await this.loadAccountList();
+        } else {
+          showNotification(result.error || (this.t('accountCreateFailed') || '账户创建失败'), 'error');
+        }
+      } catch (e) {
+        console.error('创建账户失败:', e);
+        showNotification(this.t('accountCreateFailed') || '账户创建失败', 'error');
+      }
+    },
+
+    confirmDeleteAccount(acc) {
+      this.deleteAccountId = acc.id;
+      this.deleteAccountRemoveFolder = true;
+      this.showDeleteAccountDialog = true;
+    },
+
+    async confirmDeleteAccountAction() {
+      if (!this.deleteAccountId) return;
+      try {
+        const result = await window.electronAPI.accountsDelete(this.deleteAccountId, this.deleteAccountRemoveFolder);
+        if (result.success) {
+          showNotification(this.t('accountDeleted') || '账户已删除', 'success');
+          this.showDeleteAccountDialog = false;
+          this.deleteAccountId = null;
+          await this.loadAccountList();
+        } else {
+          showNotification(result.error || (this.t('accountDeleteFailed') || '账户删除失败'), 'error');
+        }
+      } catch (e) {
+        console.error('删除账户失败:', e);
+        showNotification(this.t('accountDeleteFailed') || '账户删除失败', 'error');
+      }
+    },
+
+    renameAccountDialog(acc) {
+      this.renameAccountId = acc.id;
+      this.renameAccountName = acc.name;
+      this.showRenameAccountDialog = true;
+    },
+
+    async confirmRenameAccount() {
+      if (!this.renameAccountId || !this.renameAccountName) return;
+      try {
+        const result = await window.electronAPI.accountsRename(this.renameAccountId, this.renameAccountName);
+        if (result.success) {
+          showNotification(this.t('accountRenamed') || '账户已重命名', 'success');
+          this.showRenameAccountDialog = false;
+          this.renameAccountId = null;
+          this.renameAccountName = '';
+          await this.loadAccountList();
+        } else {
+          showNotification(result.error || (this.t('accountRenameFailed') || '重命名失败'), 'error');
+        }
+      } catch (e) {
+        console.error('重命名失败:', e);
+      }
+    },
+
+    async setDefaultAccount(accountId) {
+      try {
+        const result = await window.electronAPI.accountsSetDefault(accountId);
+        if (result.success) {
+          showNotification(this.t('defaultAccountSet') || '默认账户已设置', 'success');
+          await this.loadAccountList();
+        } else {
+          showNotification(result.error || (this.t('defaultAccountSetFailed') || '设置失败'), 'error');
+        }
+      } catch (e) {
+        console.error('设置默认账户失败:', e);
+      }
+    },
+
+    async launchAccount(accountId) {
+      try {
+        const result = await window.electronAPI.accountsLaunch(accountId);
+        if (result.success) {
+          showNotification(this.t('accountLaunching') || '正在启动新实例...', 'success');
+        } else {
+          showNotification(result.error || (this.t('accountLaunchFailed') || '启动失败'), 'error');
+        }
+      } catch (e) {
+        console.error('启动账户失败:', e);
+      }
+    },
+
+    async switchToAccount(accountId) {
+      try {
+        await this.autoSaveSettings();
+        await new Promise(r => setTimeout(r, 200));
+        const result = await window.electronAPI.accountsSwitch(accountId);
+        if (!result.success) {
+          showNotification(result.error || (this.t('accountSwitchFailed') || '切换失败'), 'error');
+        }
+      } catch (e) {
+        console.error('切换账户失败:', e);
       }
     },
   

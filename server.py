@@ -8,6 +8,8 @@ import os
 import argparse
 import socket
 import errno
+import subprocess
+import platform
 
 from PIL import Image
 
@@ -19,10 +21,10 @@ from py.ws_manager import ws_manager
 # === Pre-load heavy tool modules at startup to avoid blocking first request ===
 from py.web_search import (
     DDGsearch, searxng, Tavily_search, Google_search,
-    Brave_search, Exa_search, Serper_search, bochaai_search,
+    Brave_search, Exa_search, Serper_search, bochaai_search, youcom_search,
     jina_crawler, Crawl4Ai_search, firecrawl_search, simple_fetch, markdown_new,
     duckduckgo_tool, searxng_tool, tavily_tool, google_tool,
-    brave_tool, exa_tool, serper_tool, bochaai_tool,
+    brave_tool, exa_tool, serper_tool, bochaai_tool, youcom_tool,
     jina_crawler_tool, simple_fetch_tool, Crawl4Ai_tool, firecrawl_tool, markdown_new_tool,
 )
 from py.know_base import kb_tool, query_knowledge_base, rerank_knowledge_base
@@ -47,8 +49,14 @@ from py.guard import load_safety_words, check_content_safety
 from py.cdp_tool import (
     all_cdp_tools, list_pages, navigate_page, new_page, close_page, select_page,
     take_snapshot, wait_for, click, fill, hover, press_key, evaluate_script,
-    take_screenshot, fill_form, drag, handle_dialog,
+    take_screenshot, fill_form, drag, handle_dialog, click_by_text,
 )
+from py.ext_cdp import (
+    ext_app_tools, ext_click, ext_fill, ext_screenshot, ext_snapshot,
+    ext_evaluate_script, ext_hover, ext_press_key, ext_wait_for,
+    ext_list_apps, ext_select_app, ext_refresh_targets, ext_click_by_text,
+)
+from py.local_app_control import scan_local_apps
 from py.computer_use_tool import (
     computer_use_tools, mouse_use_tools, keyboard_use_tools, desktopVision_use_tools,
     mouse_move, mouse_click, mouse_double_click, mouse_drag, mouse_scroll, mouse_hold,
@@ -57,6 +65,19 @@ from py.computer_use_tool import (
 )
 from py.mode_change import mode_change_tool, update_workspace_settings
 from py.acpx_tools import acp_agent_tool, acpx_agent
+from py.dynamic_island import (
+    island_enable as dynamic_island_enable,
+    island_disable as dynamic_island_disable,
+    get_island_tools,
+    is_island_enabled,
+    island_music_play,
+    island_music_pause,
+    island_music_next,
+    island_music_prev,
+    island_music_get_info,
+    island_music_set_volume,
+    island_track_set,
+)
 
 # Extended CLI tool imports for dispatch_tool
 from py.cli_tool import (
@@ -70,6 +91,7 @@ from py.cli_tool import (
     edit_file_string_tool_local, glob_files_tool_local, todo_write_tool_local,
     local_net_tool, send_process_input_tool, read_skill_tool_local,
     get_tools_for_mode, get_local_tools_for_mode,
+    shell_tool_wsl, get_wsl_tools_for_mode,
 )
 from py.task_tools import (
     create_subtask_tool, query_tasks_tool, cancel_subtask_tool, finish_task_tool, finish_main_task_tool,
@@ -85,10 +107,16 @@ os.environ["MEM0_TELEMETRY"] = "False"
 parser = argparse.ArgumentParser(description="Run the ASGI application server.")
 parser.add_argument("--host", default="127.0.0.1")
 parser.add_argument("--port", type=int, default=3456)
+parser.add_argument("--data-dir", default=None, help="Custom data directory for multi-account support")
 args, _ = parser.parse_known_args()
 
 HOST = args.host
 PREFERED_PORT = args.port
+CUSTOM_DATA_DIR = args.data_dir
+
+# 设置环境变量，供 py/get_setting.py 等模块使用
+if CUSTOM_DATA_DIR:
+    os.environ['SUPER_AGENT_PARTY_DATA_DIR'] = CUSTOM_DATA_DIR
 
 def is_addr_in_use_error(e):
     """跨平台判断是否为地址被占用错误"""
@@ -283,10 +311,12 @@ import io
 import os
 from pathlib import Path
 import pickle
+import threading
 import socket
 import sys
 import tempfile
 import httpx
+import aiohttp
 import ipaddress
 from urllib.parse import urlparse, urlunparse, urljoin
 from urllib.robotparser import RobotFileParser
@@ -441,7 +471,8 @@ import argparse
 from py.dify_openai import DifyOpenAIAsync
 from py.ClaudeAsOpenAI import AsyncClaudeAsOpenAI
 from py.GeminiAsOpenAI import AsyncGeminiAsOpenAI
-from py.get_setting import EXT_DIR, IS_DOCKER, SKILLS_DIR, _copy_default_skills, convert_to_opus_simple, load_covs, load_settings, save_covs, save_single_cov, save_settings,clean_temp_files_task,base_path,configure_host_port,UPLOAD_FILES_DIR,AGENT_DIR,MEMORY_CACHE_DIR,KB_DIR,DEFAULT_VRM_DIR,DEFAULT_THA_DIR,THA_USER_MODELS_DIR,USER_DATA_DIR,LOG_DIR,TOOL_TEMP_DIR,COVS_PATH,DATABASE_PATH
+from py.ResponsesAsOpenAI import AsyncResponsesAsOpenAI
+from py.get_setting import EXT_DIR, IS_DOCKER, SKILLS_DIR, _copy_default_skills, convert_to_opus_simple, load_covs, load_settings, save_covs, save_single_cov, save_settings,clean_temp_files_task,base_path,configure_host_port,UPLOAD_FILES_DIR,AGENT_DIR,MEMORY_CACHE_DIR,KB_DIR,DEFAULT_VRM_DIR,DEFAULT_THA_DIR,THA_USER_MODELS_DIR,DEFAULT_SOULX_IMAGES_DIR,SOULX_IMAGES_DIR,USER_DATA_DIR,LOG_DIR,TOOL_TEMP_DIR,COVS_PATH,DATABASE_PATH
 from py.llm_tool import get_image_base64,get_image_media_type
 timetamp = time.time()
 log_path = os.path.join(LOG_DIR, f"backend_{timetamp}.log")
@@ -713,6 +744,8 @@ def get_client_class(config, provider_id):
         return AsyncClaudeAsOpenAI
     elif vendor == 'Gemini':
         return AsyncGeminiAsOpenAI
+    elif vendor == 'OpenAIResponses':
+        return AsyncResponsesAsOpenAI
     else: 
         return AsyncOpenAI
 
@@ -1000,6 +1033,13 @@ async def lifespan(app: FastAPI):
     print("System shutting down, cleaning up...")
 
     try:
+        from py.local_app_control import cleanup_all
+        await cleanup_all()
+        print("[LocalAppControl] 所有 CDP 连接已清理")
+    except Exception as e:
+        print(f"[LocalAppControl] 清理 CDP 连接异常: {e}")
+
+    try:
         # 注意：此处需要根据您实际的文件结构导入 process_manager
         # 假设上述 ProcessManager 代码保存在 py/agent_tool.py 中
         from py.cli_tool import process_manager 
@@ -1072,6 +1112,67 @@ async def inject_steam_build_flag(request: Request, call_next):
         headers.pop("content-length", None)
         return HTMLResponse(content=body_str, status_code=response.status_code, headers=headers)
     return response
+
+# ── 前端静态资源内容版本号注入 ─────────────────────────────────────────────
+# 原理：HTML 始终 no-cache（每次重新校验），其中引用的 js/css/图片 统一改写为
+#       "path.ext?v=<内容md5前8位>"。文件没变 → hash 不变 → URL 不变 → 缓存命中秒开；
+#       文件变了 → hash 变 → URL 变 → 旧缓存自动作废 → 必然加载新代码（无需强刷）。
+# 配套前端 static/sw.js 对带 ?v= 的资源采用 cache-first（永不 revalidate）。
+_ASSET_VERSION_CACHE = {}   # 文件绝对路径 -> (mtime_ns, hash)
+_ASSET_VERSION_RE = re.compile(r'(src|href)="([^"]+?\.(?:css|js|png|jpe?g|svg|gif|webp|ico|woff2?|ttf|eot|mp4|webm))([^"]*)"')
+
+def _asset_version_hash(base_dir, url):
+    if url.startswith(('http:', 'https:', '//', 'data:')):
+        return ''
+    clean = url.split('?', 1)[0].lstrip('/')
+    if not clean:
+        return ''
+    fp = os.path.normpath(os.path.join(base_dir, clean.replace('/', os.sep)))
+    if not fp.startswith(os.path.normpath(base_dir) + os.sep):
+        return ''
+    try:
+        if not os.path.isfile(fp):
+            return ''
+        st = os.stat(fp)
+    except OSError:
+        return ''
+    cached = _ASSET_VERSION_CACHE.get(fp)
+    if cached and cached[0] == st.st_mtime_ns:
+        return cached[1]
+    try:
+        with open(fp, 'rb') as f:
+            h = hashlib.md5(f.read()).hexdigest()[:8]
+    except OSError:
+        return ''
+    _ASSET_VERSION_CACHE[fp] = (st.st_mtime_ns, h)
+    return h
+
+@app.middleware("http")
+async def inject_asset_versions(request: Request, call_next):
+    response = await call_next(request)
+    ctype = response.headers.get("content-type", "")
+    if "text/html" not in ctype:
+        return response
+    # 扩展目录 / 上传目录等挂载点下的 HTML 不做版本化处理
+    if request.url.path.startswith(("/ext", "/uploaded_files", "/tool_temp")):
+        return response
+    body = b""
+    async for chunk in response.body_iterator:
+        body += chunk
+    body_str = body.decode("utf-8")
+    base_dir = os.path.join(base_path, "static")
+    def _repl(m):
+        url = m.group(2)
+        h = _asset_version_hash(base_dir, url)
+        if not h:
+            return m.group(0)
+        sep = '&' if '?' in m.group(3) else '?'
+        return f'{m.group(1)}="{url}{sep}v={h}"'
+    new_str = _ASSET_VERSION_RE.sub(_repl, body_str)
+    headers = dict(response.headers)
+    headers.pop("content-length", None)
+    headers["Cache-Control"] = "no-cache"
+    return HTMLResponse(content=new_str, status_code=response.status_code, headers=headers)
 
 async def t(text: str) -> str:
     global locales
@@ -1229,6 +1330,7 @@ async def dispatch_tool(tool_name: str, tool_params: dict, settings: dict,is_sub
         "Exa_search": Exa_search,
         "Serper_search": Serper_search,
         "bochaai_search": bochaai_search,
+        "youcom_search": youcom_search,
         "comfyui_tool_call": comfyui_tool_call,
         "time": time,
         "get_weather": get_weather,
@@ -1256,6 +1358,19 @@ async def dispatch_tool(tool_name: str, tool_params: dict, settings: dict,is_sub
         "fill_form":fill_form,
         "drag": drag,
         "handle_dialog": handle_dialog,
+        "click_by_text": click_by_text,
+        "ext_list_apps": ext_list_apps,
+        "ext_select_app": ext_select_app,
+        "ext_refresh_targets": ext_refresh_targets,
+        "ext_click": ext_click,
+        "ext_fill": ext_fill,
+        "ext_screenshot": ext_screenshot,
+        "ext_snapshot": ext_snapshot,
+        "ext_evaluate_script": ext_evaluate_script,
+        "ext_hover": ext_hover,
+        "ext_press_key": ext_press_key,
+        "ext_wait_for": ext_wait_for,
+        "ext_click_by_text": ext_click_by_text,
         
         # Docker Sandbox 相关工具（原有）
         "docker_sandbox": docker_sandbox,
@@ -1288,6 +1403,9 @@ async def dispatch_tool(tool_name: str, tool_params: dict, settings: dict,is_sub
         "local_net_tool": local_net_tool,                       # 本地网络工具
         "send_process_input_tool":send_process_input_tool,       # 本地进程输入工具
         "read_skill_tool_local": read_skill_tool_local,         # 本地技能读取
+        
+        # WSL 沙盒工具（Windows 专属，复用 Local 文件工具，bash 走 wsl.exe）
+        "shell_tool_wsl": shell_tool_wsl,                       # WSL bash 执行
 
         # 任务中心工具（新增）
         "create_subtask": create_subtask,
@@ -1352,6 +1470,8 @@ async def dispatch_tool(tool_name: str, tool_params: dict, settings: dict,is_sub
             env_settings = settings.get("localEnvSettings", {})
         elif engine == "ds":
             env_settings = settings.get("dsSettings", {})
+        elif engine == "wsl":
+            env_settings = settings.get("wslSettings", {})
         else:
             env_settings = settings.get("acpSettings", {})
         
@@ -1535,7 +1655,7 @@ async def dispatch_tool(tool_name: str, tool_params: dict, settings: dict,is_sub
         
     tool_call = _TOOL_HOOKS[tool_name]
     try:
-        if tool_name in ("acpx_agent", "shell_tool_local", "docker_sandbox"):
+        if tool_name in ("acpx_agent", "shell_tool_local", "docker_sandbox", "shell_tool_wsl"):
             return tool_call(**tool_params)
 
         ret_out = await tool_call(**tool_params)
@@ -2231,6 +2351,8 @@ async def tools_change_messages(request: ChatRequest, settings: dict):
         env_settings = settings.get("localEnvSettings", {})
     elif engine == "ds":
         env_settings = settings.get("dsSettings", {})
+    elif engine == "wsl":
+        env_settings = settings.get("wslSettings", {})
     else:
         env_settings = settings.get("acpSettings", {})
     
@@ -2789,6 +2911,7 @@ Assistant: 表格如下：
             if memory["id"] == memoryId:
                 cur_memory = memory
                 break
+    if cur_memory: _sanitize_card_strings(cur_memory)
     selectedMemoryName = cur_memory["name"] if cur_memory else settings["memorySettings"]["selectedMemory"]
 
     def resolve_agent_name(raw_model):
@@ -2819,9 +2942,23 @@ Assistant: 表格如下：
         system_context_local = get_system_context()
         if system_context_local:
             content_append(request.messages, 'system', system_context_local)
+    
+    # 1b. WSL 环境信息（Windows 上的 Linux 沙盒）
+    if cwd and Path(cwd).exists() and cli_settings.get("enabled", False) and engine == "wsl":
+        system_context_wsl = (
+            "【环境信息】操作系统：Linux (WSL2) | Shell：bash\n\n"
+            "重要提示：\n"
+            "1. 当前为 WSL2 沙盒环境，请使用 Linux 命令和工具链\n"
+            "2. 文件系统路径格式为 Linux 标准路径（如 /mnt/d/project）\n"
+            "3. 命令通过 bash 执行，请使用 Linux 语法规范\n"
+            "4. 工作目录已自动映射到 WSL 路径\n"
+            "5. apt、pip、npm 等包管理器可直接使用\n"
+            "6. 端口监听在 WSL 内，可通过 localhost 从 Windows 访问"
+        )
+        content_append(request.messages, 'system', system_context_wsl)
 
     # 2. 待办事项
-    if cwd and Path(cwd).exists() and cli_settings.get("enabled", False) and engine in ["ds", "local"]:
+    if cwd and Path(cwd).exists() and cli_settings.get("enabled", False) and engine in ["ds", "local", "wsl"]:
         try:
             todos = await read_todos_local(cwd)
             if isinstance(todos, list) and len(todos) > 0:
@@ -2852,7 +2989,7 @@ Assistant: 表格如下：
 
     # 3. 子任务进度（cowork 模式）
     if permissionMode == "cowork" and not request.is_sub_agent:
-        if cwd and Path(cwd).exists() and cli_settings.get("enabled", False) and engine in ["ds", "local"]:
+        if cwd and Path(cwd).exists() and cli_settings.get("enabled", False) and engine in ["ds", "local", "wsl"]:
             sub_task_context = await query_task_progress(cwd)
             if sub_task_context:
                 content_append(request.messages, 'system', sub_task_context)
@@ -2989,6 +3126,31 @@ Assistant: 表格如下：
         # 追加到用户消息末尾
         if request.messages and request.messages[-1]['role'] == 'user':
             request.messages[-1]['content'] += time_message
+
+    if settings.get('localAppControlSettings', {}).get('enabled'):
+        from py.local_app_control import get_all_connection_info
+        apps = get_all_connection_info()
+        if apps:
+            lines = ["\n\n【本地应用控制】以下应用已连接，必须先用 ext_select_app 选中才能操作："]
+            for a in apps:
+                pp = a.get("port", "?")
+                an = a.get("appName", "?")
+                ts = a.get("targets", [])
+                lines.append(f"- {an} (端口={pp}, targets={len(ts)}个)")
+                for t in ts:
+                    ttype = t.get("type", "?")
+                    tid = t.get("id", "?")
+                    ttl = t.get("title", "")
+                    if ttype in ("page", "webview"):
+                        lines.append(f"    • [{ttype}] {ttl}  (target_id={tid})")
+            lines.append("\n操作流程: 1) ext_select_app(port=端口, target_id='xxx') 选择应用和 target")
+            lines.append("         2) ext_snapshot 获取可交互元素列表")
+            lines.append("         3) ext_click(uid='ai-xx') 或 ext_click_by_text(text='关键词') 点击")
+            lines.append("         4) ext_select_app(port=0) 切回内置浏览器")
+            content_append(request.messages, 'system', "\n".join(lines))
+        else:
+            content_append(request.messages, 'system',
+                "\n\n【本地应用控制已启用】当前没有已连接的应用。先在 GUI 中扫描并连接应用。")
 
     print(f"系统提示：{request.messages[0]['content']}")
     return request
@@ -3534,8 +3696,21 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                 if memory["id"] == memoryId:
                     cur_memory = memory
                     break
+            if cur_memory: _sanitize_card_strings(cur_memory)
             if cur_memory and cur_memory["providerId"]:
                 print("长期记忆启用")
+                # 以已有 faiss 索引实际维度为准，防止更换 provider/model 维度不匹配导致数据清空
+                _effective_dims = cur_memory.get("embedding_dims", 1024)
+                _faiss_path = os.path.join(MEMORY_CACHE_DIR, memoryId, "agent-party.faiss")
+                if os.path.exists(_faiss_path):
+                    try:
+                        import faiss
+                        _existing = faiss.read_index(_faiss_path)
+                        if _existing.d != _effective_dims:
+                            print(f"[WARNING] stored dims({_effective_dims}) != faiss actual dims({_existing.d})，以实际维度为准")
+                        _effective_dims = _existing.d
+                    except Exception as e:
+                        print(f"[WARNING] 无法读取已有 faiss 索引维度: {e}")
                 config={
                     "embedder": {
                         "provider": 'openai',
@@ -3543,7 +3718,7 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                             "model": cur_memory['model'],
                             "api_key": cur_memory['api_key'],
                             "openai_base_url":cur_memory["base_url"],
-                            "embedding_dims":cur_memory.get("embedding_dims", 1024)
+                            "embedding_dims":_effective_dims
                         },
                     },
                     "llm": {
@@ -3560,7 +3735,7 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                             "collection_name": "agent-party",
                             "path": os.path.join(MEMORY_CACHE_DIR,memoryId),
                             "distance_strategy": "euclidean",
-                            "embedding_model_dims": cur_memory.get("embedding_dims", 1024)
+                            "embedding_model_dims": _effective_dims
                         }
                     }
                 }
@@ -3624,6 +3799,10 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                 tools.extend(chromeMCP_tool)
         if settings['chromeMCPSettings']['enabled'] and settings['chromeMCPSettings']['type']=='internal':
             tools.extend(all_cdp_tools)
+        lac = settings.get('localAppControlSettings', {})
+        if lac.get('enabled'):
+            if 'chromeMCPSettings' not in settings or not settings['chromeMCPSettings']['enabled'] or settings['chromeMCPSettings']['type'] != 'internal':
+                tools.extend(ext_app_tools)
         if settings['sqlSettings']['enabled']:
             sql_tool = await sql_client.get_openai_functions(disable_tools=[])
             if sql_tool:
@@ -3633,6 +3812,8 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                 tools.extend(get_tools_for_mode('yolo'))
             elif settings['CLISettings']['engine'] == 'local':
                 tools.extend(get_local_tools_for_mode('yolo'))
+            elif settings['CLISettings']['engine'] == 'wsl':
+                tools.extend(get_wsl_tools_for_mode('yolo'))
             elif settings['CLISettings']['engine'] == 'acp':
                 tools.append(acp_agent_tool)
         if  settings['CLISettings']['mode_change']:
@@ -3800,8 +3981,8 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                 if recent:
                     diary_lines = []
                     for e in recent:
-                        t = e.get("title", "") or e.get("content", "")[:24]
-                        diary_lines.append(f"- [{e.get('time', '')[:16]}] ({e.get('type', '')}) {t}: {e.get('content', '')[:200]}")
+                        diary_title = e.get("title", "") or e.get("content", "")[:24]
+                        diary_lines.append(f"- [{e.get('time', '')[:16]}] ({e.get('type', '')}) {diary_title}: {e.get('content', '')[:200]}")
                     diary_text = "\n".join(diary_lines)
                     content_append(request.messages, 'system',
                         "\n\n[角色日记 - 近期回忆]\n以下是该角色最近的日记记录，可供你参考其心境和经历：\n" + diary_text + "\n")
@@ -4116,6 +4297,8 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                             results = await Serper_search(user_prompt)
                         elif settings['webSearch']['engine'] == 'bochaai':
                             results = await bochaai_search(user_prompt)
+                        elif settings['webSearch']['engine'] == 'youcom':
+                            results = await youcom_search(user_prompt)
                         if results:
                             content_append(request.messages, 'user',  f"\n\n联网搜索结果：{results}\n\n")
                             tool_chunk = {
@@ -4139,10 +4322,12 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                             tools.append(brave_tool)
                         elif settings['webSearch']['engine'] == 'exa':
                             tools.append(exa_tool)
-                        elif settings['webSearch']['crawler'] == 'serper':
+                        elif settings['webSearch']['engine'] == 'serper':
                             tools.append(serper_tool)
-                        elif settings['webSearch']['crawler'] == 'bochaai':
+                        elif settings['webSearch']['engine'] == 'bochaai':
                             tools.append(bochaai_tool)
+                        elif settings['webSearch']['engine'] == 'youcom':
+                            tools.append(youcom_tool)
 
                         if settings['webSearch']['crawler'] == 'jina':
                             tools.append(jina_crawler_tool)
@@ -4166,6 +4351,8 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                     env_settings = settings.get("localEnvSettings", {})
                 elif engine == "ds":
                     env_settings = settings.get("dsSettings", {})
+                elif engine == "wsl":
+                    env_settings = settings.get("wslSettings", {})
                 else:
                     env_settings = settings.get("acpSettings", {})
                 
@@ -4766,7 +4953,15 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                         )
 
                 reasoner_messages = copy.deepcopy(request.messages)
+                drs_rounds = 0
+                MAX_DRS_ROUNDS = 10
                 while tool_calls or search_not_done:
+                    drs_rounds += 1
+                    if drs_rounds > MAX_DRS_ROUNDS:
+                        print(f"[DeepSearch] 达到最大轮数 {MAX_DRS_ROUNDS}，强制结束深度研究循环")
+                        search_not_done = False
+                        tool_calls = []
+                        break
                     full_content = ""
                     if tool_calls:
                         # 1. 组装并保存 assistant 消息中的 tool_calls 列表
@@ -5126,12 +5321,20 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                         browser_vision_enabled = settings['chromeMCPSettings'].get('browserVision', False)
 
                     if browser_vision_enabled and '[Getting browser screenshot]' in all_combined_results:
-                        import re
-                        # 使用正则提取返回值中的 URL (例如: http://127.0.0.1:3456/uploaded_files/xxx.jpg)
+                        import re, base64, os
                         match = re.search(r'\[Getting browser screenshot\]\s*(http[^\s]+)', all_combined_results)
                         if match:
                             browser_img_url = match.group(1)
-                            
+                            if browser_img_url.startswith('http://127.0.0.1:'):
+                                img_path = browser_img_url.split('/uploaded_files/', 1)[-1]
+                                img_path = os.path.join(UPLOAD_FILES_DIR, img_path)
+                                if os.path.exists(img_path):
+                                    with open(img_path, 'rb') as f:
+                                        b64 = base64.b64encode(f.read()).decode('utf-8')
+                                    ext = os.path.splitext(img_path)[1].lower().lstrip('.')
+                                    mime = 'image/' + ('jpeg' if ext in ('jpg','jpeg') else ext)
+                                    browser_img_url = f"data:{mime};base64,{b64}"
+
                             current_browser_msg = {
                                 "role": "user",
                                 "content": [
@@ -5148,6 +5351,44 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                                         # 过滤掉旧的图片项
                                         msg['content'] =[item for item in msg['content'] if item.get('type') != 'image_url']
                                         # 如果过滤后只剩下 text，直接还原为普通字符串
+                                        if len(msg['content']) == 1 and msg['content'][0].get('type') == 'text':
+                                            msg['content'] = msg['content'][0]['text']
+                                        elif len(msg['content']) == 0:
+                                            msg['content'] = ""
+
+                    # === 本地应用控制截图自动注入 ===
+                    local_app_vision = (
+                        settings.get('localAppControlSettings', {}).get('enabled', False) and
+                        settings.get('localAppControlSettings', {}).get('browserVision', False)
+                    )
+                    if local_app_vision and not browser_vision_enabled and '[Getting browser screenshot]' in all_combined_results:
+                        import re, base64, os
+                        match = re.search(r'\[Getting browser screenshot\]\s*(http[^\s]+)', all_combined_results)
+                        if match:
+                            ext_img_url = match.group(1)
+                            if ext_img_url.startswith('http://127.0.0.1:'):
+                                ext_img_path = ext_img_url.split('/uploaded_files/', 1)[-1]
+                                ext_img_path = os.path.join(UPLOAD_FILES_DIR, ext_img_path)
+                                if os.path.exists(ext_img_path):
+                                    with open(ext_img_path, 'rb') as f:
+                                        b64 = base64.b64encode(f.read()).decode('utf-8')
+                                    ext = os.path.splitext(ext_img_path)[1].lower().lstrip('.')
+                                    mime = 'image/' + ('jpeg' if ext in ('jpg','jpeg') else ext)
+                                    ext_img_url = f"data:{mime};base64,{b64}"
+
+                            current_ext_msg = {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": "[Getting browser screenshot]\n\n【system info】Local app screenshot injected."},
+                                    {"type": "image_url", "image_url": {"url": ext_img_url}}
+                                ]
+                            }
+                            request.messages.append(current_ext_msg)
+
+                            if settings.get('localAppControlSettings', {}).get('onlyNewScreen', True):
+                                for msg in request.messages[:-1]:
+                                    if isinstance(msg.get('content'), list):
+                                        msg['content'] = [item for item in msg['content'] if item.get('type') != 'image_url']
                                         if len(msg['content']) == 1 and msg['content'][0].get('type') == 'text':
                                             msg['content'] = msg['content'][0]['text']
                                         elif len(msg['content']) == 0:
@@ -5594,6 +5835,15 @@ async def generate_stream_response(client, reasoner_client, request: ChatRequest
                             )
                 logger.info(f"all msg: {request.messages}")
                 yield "data: [DONE]\n\n"
+                if not request.is_sub_agent:
+                    try:
+                        increment_heatmap()
+                        await ws_manager.broadcast({
+                            "type": "island_ai_reply_done",
+                            "data": {"text": "活干完啦，快来看看吧！"}
+                        })
+                    except Exception:
+                        pass
                 if settings.get('loveSettings', {}).get('enabled', False) and not request.is_sub_agent:
                     try:
                         from py.affection_system import extract_and_update_affection
@@ -5802,8 +6052,20 @@ async def generate_complete_response(client,reasoner_client, request: ChatReques
             if memory["id"] == memoryId:
                 cur_memory = memory
                 break
+        if cur_memory: _sanitize_card_strings(cur_memory)
         if cur_memory and cur_memory["providerId"]:
             print("长期记忆启用")
+            _effective_dims = cur_memory.get("embedding_dims", 1024)
+            _faiss_path = os.path.join(MEMORY_CACHE_DIR, memoryId, "agent-party.faiss")
+            if os.path.exists(_faiss_path):
+                try:
+                    import faiss
+                    _existing = faiss.read_index(_faiss_path)
+                    if _existing.d != _effective_dims:
+                        print(f"[WARNING] stored dims({_effective_dims}) != faiss actual dims({_existing.d})，以实际维度为准")
+                    _effective_dims = _existing.d
+                except Exception as e:
+                    print(f"[WARNING] 无法读取已有 faiss 索引维度: {e}")
             config={
                 "embedder": {
                     "provider": 'openai',
@@ -5811,7 +6073,7 @@ async def generate_complete_response(client,reasoner_client, request: ChatReques
                         "model": cur_memory['model'],
                         "api_key": cur_memory['api_key'],
                         "openai_base_url":cur_memory["base_url"],
-                        "embedding_dims":cur_memory.get("embedding_dims", 1024)
+                        "embedding_dims":_effective_dims
                     },
                 },
                 "llm": {
@@ -5828,7 +6090,7 @@ async def generate_complete_response(client,reasoner_client, request: ChatReques
                         "collection_name": "agent-party",
                         "path": os.path.join(MEMORY_CACHE_DIR,memoryId),
                         "distance_strategy": "euclidean",
-                        "embedding_model_dims": cur_memory.get("embedding_dims", 1024)
+                        "embedding_model_dims": _effective_dims
                     }
                 }
             }
@@ -5873,6 +6135,9 @@ async def generate_complete_response(client,reasoner_client, request: ChatReques
             tools.extend(chromeMCP_tool)
     if settings['chromeMCPSettings']['enabled'] and settings['chromeMCPSettings']['type']=='internal':
         tools.extend(all_cdp_tools)
+    if settings.get('localAppControlSettings', {}).get('enabled'):
+        if 'chromeMCPSettings' not in settings or not settings['chromeMCPSettings']['enabled'] or settings['chromeMCPSettings']['type'] != 'internal':
+            tools.extend(ext_app_tools)
     if settings['sqlSettings']['enabled']:
         sql_tool = await sql_client.get_openai_functions(disable_tools=[])
         if sql_tool:
@@ -6162,6 +6427,8 @@ async def generate_complete_response(client,reasoner_client, request: ChatReques
                     results = await Serper_search(user_prompt)
                 elif settings['webSearch']['engine'] == 'bochaai':
                     results = await bochaai_search(user_prompt)
+                elif settings['webSearch']['engine'] == 'youcom':
+                    results = await youcom_search(user_prompt)
                 if results:
                     content_append(request.messages, 'user',  f"\n\n联网搜索结果：{results}")
             if settings['webSearch']['when'] == 'after_thinking' or settings['webSearch']['when'] == 'both':
@@ -6177,10 +6444,12 @@ async def generate_complete_response(client,reasoner_client, request: ChatReques
                     tools.append(brave_tool)
                 elif settings['webSearch']['engine'] == 'exa':
                     tools.append(exa_tool)
-                elif settings['webSearch']['crawler'] == 'serper':
+                elif settings['webSearch']['engine'] == 'serper':
                     tools.append(serper_tool)
-                elif settings['webSearch']['crawler'] == 'bochaai':
+                elif settings['webSearch']['engine'] == 'bochaai':
                     tools.append(bochaai_tool)
+                elif settings['webSearch']['engine'] == 'youcom':
+                    tools.append(youcom_tool)
 
                 if settings['webSearch']['crawler'] == 'jina' and not _is_steam_build:
                     tools.append(jina_crawler_tool)
@@ -6859,6 +7128,13 @@ async def fetch_provider_models(request: ProviderModelRequest):
                 base_url=request.url,
                 http_client=global_http_client
             )
+        # 2.5 拦截 OpenAI Responses API
+        elif vendor == 'OpenAIResponses':
+            client = AsyncResponsesAsOpenAI(
+                api_key=request.api_key,
+                base_url=request.url,
+                http_client=global_http_client
+            )
         # 3. 拦截 Dify
         elif vendor == 'Dify':
             client = DifyOpenAIAsync(
@@ -7045,6 +7321,8 @@ async def chat_endpoint(request: ChatRequest, fastapi_request: Request):
                     env_settings = request_settings.get("localEnvSettings", {})
                 elif engine == "ds":
                     env_settings = request_settings.get("dsSettings", {})
+                elif engine == "wsl":
+                    env_settings = request_settings.get("wslSettings", {})
                 else:
                     env_settings = request_settings.get("acpSettings", {})
                 permission_mode = env_settings.get("permissionMode", "default")
@@ -8228,6 +8506,7 @@ class TTSConnectionManager:
         self.main_connections: List[WebSocket] = []
         self.vrm_connections: List[WebSocket] = []
         self.tha_connections: List[WebSocket] = []
+        self.soulx_connections: List[WebSocket] = []
         self.overlay_connections: list[WebSocket] = []
 
     async def connect_main(self, websocket: WebSocket):
@@ -8256,6 +8535,15 @@ class TTSConnectionManager:
     def disconnect_tha(self, websocket: WebSocket):
         if websocket in self.tha_connections:
             self.tha_connections.remove(websocket)
+
+    async def connect_soulx(self, websocket: WebSocket):
+        await websocket.accept()
+        self.soulx_connections.append(websocket)
+        logging.info(f"SoulX interface connected. Total: {len(self.soulx_connections)}")
+
+    def disconnect_soulx(self, websocket: WebSocket):
+        if websocket in self.soulx_connections:
+            self.soulx_connections.remove(websocket)
 
     async def broadcast_to_vrm(self, message: Union[str, bytes]):
         """核心：同时支持字符串 JSON 和二进制 Blob 透传"""
@@ -8296,18 +8584,23 @@ class TTSConnectionManager:
 
     async def broadcast_to_vrm(self, message: Union[str, bytes]):
         """核心广播逻辑：区分发送内容"""
-        # 1. 如果是二进制（音频流），只发给真正的 VRM 页面
+        # 1. 如果是二进制（音频流），发给 VRM 和 SoulX 窗口
         if isinstance(message, bytes):
             for conn in list(self.vrm_connections):
                 try: await conn.send_bytes(message)
                 except: self.disconnect_vrm(conn)
+            for conn in list(self.soulx_connections):
+                try: await conn.send_bytes(message)
+                except: self.disconnect_soulx(conn)
         
-        # 2. 如果是字符串（指令/文字），发给 VRM 和字幕页面
+        # 2. 如果是字符串（指令/文字），发给 VRM、SoulX 和字幕页面
         else:
             for conn in list(self.vrm_connections):
                 try: await conn.send_text(message)
                 except: self.disconnect_vrm(conn)
-            
+            for conn in list(self.soulx_connections):
+                try: await conn.send_text(message)
+                except: self.disconnect_soulx(conn)
             for conn in list(self.overlay_connections):
                 try: await conn.send_text(message)
                 except: self.disconnect_overlay(conn)
@@ -8518,6 +8811,24 @@ async def vrm_websocket_endpoint(websocket: WebSocket):
     finally:
         tts_manager.disconnect_vrm(websocket)
 
+@app.websocket("/ws/soulx")
+async def soulx_websocket_endpoint(websocket: WebSocket):
+    """SoulX FlashHead 窗口 WebSocket：接收主窗口发来的 TTS 音频和指令"""
+    await tts_manager.connect_soulx(websocket)
+    try:
+        while True:
+            msg = await websocket.receive()
+            if "text" in msg:
+                data = json.loads(msg["text"])
+                if data.get('type') == 'animationComplete':
+                    await tts_manager.send_to_main(msg["text"])
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    except Exception as e:
+        logging.error(f"WS error in SoulX: {e}")
+    finally:
+        tts_manager.disconnect_soulx(websocket)
+
 @app.websocket("/ws/tha")
 async def tha_websocket_endpoint(websocket: WebSocket):
     """THA 桌面宠物 WebSocket：接收控制指令，返回 JPEG 帧"""
@@ -8644,7 +8955,8 @@ async def subtitles_websocket_endpoint(websocket: WebSocket):
 async def get_tts_status():
     return {
         "vrm_connections": len(tts_manager.vrm_connections),
-        "vts_active": vts_instance.is_running, # 新增
+        "soulx_connections": len(tts_manager.soulx_connections),
+        "vts_active": vts_instance.is_running,
         "overlay_connections": len(tts_manager.overlay_connections),
         "main_connections": len(tts_manager.main_connections)
     }
@@ -8915,10 +9227,11 @@ async def text_to_speech(request: Request):
             system_voice_name = tts_settings.get('systemVoiceName', None)
             system_rate = int(tts_settings.get('systemRate', 200))
             if mobile_optimized: system_rate = int(system_rate * 0.95)
-            
+
             def sync_generate_wav(input_text, voice_name, rate, req_index):
                 temp_filename = os.path.join(TOOL_TEMP_DIR, f"temp_tts_{req_index}_{uuid.uuid4().hex[:8]}.wav")
                 wav_data = b""
+                ps_file_path = ""
                 try:
                     if platform.system() == 'Darwin':
                         cmd = ['say', '-o', temp_filename, '--data-format=LEI16@22050', input_text]
@@ -8926,18 +9239,37 @@ async def text_to_speech(request: Request):
                         if rate: cmd.extend(['-r', str(rate)])
                         subprocess.run(cmd, check=True)
                     else:
-                        import pyttsx3
-                        engine = pyttsx3.init()
-                        engine.setProperty('rate', rate)
-                        if voice_name:
-                            for v in engine.getProperty('voices'):
-                                if voice_name.lower() in v.name.lower() or voice_name == v.id:
-                                    engine.setProperty('voice', v.id); break
-                        engine.save_to_file(input_text, temp_filename)
-                        engine.runAndWait()
+                        # 使用 PowerShell + System.Speech 子进程替代 pyttsx3
+                        # pyttsx3 全局单例在长文本时 _inLoop 永久卡死，导致后续所有 TTS 静音
+                        rate_val = int(round((rate - 175) / 25))
+                        rate_val = max(-10, min(10, rate_val))
+                        ps_file_path = os.path.join(TOOL_TEMP_DIR, f"tts_script_{uuid.uuid4().hex[:8]}.ps1")
+                        text_file = temp_filename + '.txt'
+                        with open(text_file, 'w', encoding='utf-8') as tf:
+                            tf.write(input_text)
+                        with open(ps_file_path, 'w', encoding='utf-8') as f:
+                            f.write('$ErrorActionPreference = "Stop"\n')
+                            f.write('Add-Type -AssemblyName System.Speech\n')
+                            f.write(f'$s = New-Object System.Speech.Synthesis.SpeechSynthesizer\n')
+                            f.write(f'$s.Rate = {rate_val}\n')
+                            if voice_name:
+                                f.write(f'$vn = "{voice_name}"\n')
+                                f.write('try { $s.SelectVoice($vn) } catch {}\n')
+                            f.write(f'$s.SetOutputToWaveFile("{temp_filename}")\n')
+                            f.write(f'$text = Get-Content -Path "{text_file}" -Raw -Encoding UTF8\n')
+                            f.write('$s.Speak($text)\n')
+                            f.write('$s.Dispose()\n')
+                        subprocess.run(
+                            ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ps_file_path],
+                            check=True, capture_output=True, timeout=60
+                        )
+                        if os.path.exists(text_file): os.remove(text_file)
                     if os.path.exists(temp_filename): wav_data = open(temp_filename, 'rb').read()
+                except subprocess.TimeoutExpired:
+                    logger.warning(f"System TTS timeout ({len(input_text)} chars), text truncated in response")
                 finally:
                     if os.path.exists(temp_filename): os.remove(temp_filename)
+                    if ps_file_path and os.path.exists(ps_file_path): os.remove(ps_file_path)
                 return wav_data
 
             async def generate_audio():
@@ -9827,6 +10159,121 @@ async def stop_ChromeMCP():
             status_code=500,
             content={"error": str(e)}
         )
+
+# ============================================================
+# 本地应用控制 API 端点
+# ============================================================
+@app.post("/scan-local-apps")
+async def scan_local_apps_endpoint(request: Request):
+    from py.local_app_control import scan_local_apps
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    search_paths = data.get("searchPaths", None)
+    try:
+        result = scan_local_apps(search_paths)
+        return JSONResponse({"apps": result})
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return JSONResponse({"error": str(e)}, status_code=500)
+
+@app.post("/validate-app-path")
+async def validate_app_path(request: Request):
+    """验证用户手动添加的应用路径是否为 Chromium 应用"""
+    from py.local_app_control import _is_chromium_dir, _classify_chromium_app, _find_main_exe
+    import os
+    try:
+        data = await request.json()
+    except Exception:
+        data = {}
+    path = data.get("path", "").strip().strip('"').strip("'").strip()
+    if not path or not os.path.exists(path):
+        return JSONResponse({"valid": False, "error": "文件不存在"})
+    if os.path.isdir(path):
+        from pathlib import Path
+        d = Path(path)
+        exe = _find_main_exe(str(d))
+        if exe:
+            path = exe
+        else:
+            return JSONResponse({"valid": False, "error": "目录中未找到可执行文件"})
+    if not path.lower().endswith(".exe"):
+        return JSONResponse({"valid": False, "error": "请选择 .exe 文件"})
+    import subprocess
+    name = os.path.splitext(os.path.basename(path))[0]
+    version = ""
+    try:
+        si = subprocess.run(["powershell", "-NoProfile", "-Command",
+            f"$v=(Get-Item '{path}').VersionInfo; Write-Output ('PN:'+$v.ProductName);Write-Output ('PV:'+$v.ProductVersion)"],
+            capture_output=True, text=True, timeout=10)
+        for line in si.stdout.splitlines():
+            if line.startswith("PN:"): name = line[3:].strip() or name
+            if line.startswith("PV:"): version = line[3:].strip()
+    except Exception:
+        pass
+    return JSONResponse({"valid": True, "name": name, "version": version, "appType": "chromium"})
+
+@app.post("/connect-app-cdp")
+async def connect_app_cdp(request: Request):
+    from py.local_app_control import connect_to_external_app
+    data = await request.json()
+    port = data.get("port", 9223)
+    app_id = data.get("appId", "")
+    app_name = data.get("appName", "")
+    result = await connect_to_external_app(port, app_id, app_name)
+    return JSONResponse(result)
+
+@app.post("/disconnect-app-cdp")
+async def disconnect_app_cdp(request: Request):
+    from py.local_app_control import disconnect_from_external_app
+    data = await request.json()
+    port = data.get("port", 0)
+    result = await disconnect_from_external_app(port)
+    return JSONResponse(result)
+
+@app.post("/execute-external-cdp")
+async def execute_external_cdp_endpoint(request: Request):
+    from py.local_app_control import execute_external_cdp
+    data = await request.json()
+    port = data.get("port", 0)
+    method = data.get("method", "")
+    params = data.get("params", {})
+    result = await execute_external_cdp(port, method, params)
+    return JSONResponse(result)
+
+@app.get("/app-cdp-status")
+async def app_cdp_status():
+    from py.local_app_control import get_all_connection_info
+    result = get_all_connection_info()
+    return JSONResponse({"connections": result})
+
+@app.post("/select-external-target")
+async def select_external_target_endpoint(request: Request):
+    from py.local_app_control import select_external_target
+    data = await request.json()
+    port = data.get("port", 0)
+    target_url = data.get("targetUrl", "")
+    result = await select_external_target(port, target_url)
+    return JSONResponse(result)
+
+@app.post("/switch-external-target")
+async def switch_external_target_endpoint(request: Request):
+    from py.local_app_control import switch_external_target
+    data = await request.json()
+    port = data.get("port", 0)
+    target_id = data.get("targetId", "")
+    result = await switch_external_target(port, target_id)
+    return JSONResponse(result)
+
+@app.post("/refresh-external-targets")
+async def refresh_external_targets_endpoint(request: Request):
+    from py.local_app_control import refresh_external_targets as _refresh
+    data = await request.json()
+    port = data.get("port", 0)
+    result = await _refresh(port)
+    return JSONResponse(result)
 
 @app.post("/start_sql")
 async def start_sql(request: Request):
@@ -11189,6 +11636,137 @@ async def tha_config():
     return {"THAConfig": settings.get("THAConfig", {})}
 
 
+@app.get("/soulx_config")
+async def soulx_config():
+    settings = await load_settings()
+    return {"SoulxConfig": settings.get("SoulxConfig", {})}
+
+
+@app.post("/soulx_config")
+async def set_soulx_config(request: Request):
+    """从SoulX页面前端更新参考图选择"""
+    try:
+        payload = await request.json()
+        settings = await load_settings()
+        soulx = settings.get("SoulxConfig", {})
+        if "selectedImageId" in payload:
+            soulx["selectedImageId"] = payload["selectedImageId"]
+            settings["SoulxConfig"] = soulx
+            await save_settings(settings)
+        return {"success": True}
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"success": False, "message": str(e)})
+
+
+def _soulx_image_id_from_name(display_name: str) -> str:
+    """生成安全的图片id（同时作为文件名和FlashHead的person_name）"""
+    safe = re.sub(r'[\\/:*?"<>|.\s]+', '_', display_name).strip('_')[:50]
+    if not safe:
+        safe = f"img_{uuid.uuid4().hex[:8]}"
+    candidate = safe
+    idx = 2
+    while os.path.exists(os.path.join(SOULX_IMAGES_DIR, f"{candidate}.png")):
+        candidate = f"{safe}_{idx}"
+        idx += 1
+    return candidate
+
+
+@app.post("/upload_soulx_image")
+async def upload_soulx_image(
+    request: Request,
+    file: UploadFile = File(...),
+    display_name: str = Form(...)
+):
+    try:
+        data = await file.read()
+        img = Image.open(io.BytesIO(data)).convert("RGB")
+        image_id = _soulx_image_id_from_name(display_name.strip() or (file.filename or "").rsplit('.', 1)[0])
+        os.makedirs(SOULX_IMAGES_DIR, exist_ok=True)
+        img.save(os.path.join(SOULX_IMAGES_DIR, f"{image_id}.png"), format="PNG")
+        return JSONResponse(content={
+            "success": True,
+            "image": {
+                "id": image_id,
+                "name": display_name.strip() or image_id,
+                "url": f"/uploaded_files/soulx_images/{image_id}.png"
+            }
+        })
+    except Exception as e:
+        logger.error(f"上传SoulX参考图失败: {str(e)}")
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "message": f"上传失败: {str(e)}"}
+        )
+
+
+@app.get("/get_soulx_images")
+async def get_soulx_images(request: Request):
+    try:
+        images = []
+        seen = set()
+        # 默认形象（不可删除，不可被同名覆盖），排在前面
+        default_dir = DEFAULT_SOULX_IMAGES_DIR
+        if os.path.isdir(default_dir):
+            for fname in sorted(os.listdir(default_dir)):
+                if fname.lower().endswith('.png'):
+                    stem = fname[:-4]
+                    seen.add(stem)
+                    images.append({
+                        "id": stem,
+                        "name": stem,
+                        "url": f"/default_soulx_images/{fname}",
+                        "default": True
+                    })
+        # 用户上传的形象
+        if os.path.isdir(SOULX_IMAGES_DIR):
+            for fname in sorted(os.listdir(SOULX_IMAGES_DIR)):
+                if fname.lower().endswith('.png'):
+                    stem = fname[:-4]
+                    if stem in seen: continue
+                    images.append({
+                        "id": stem,
+                        "name": stem,
+                        "url": f"/uploaded_files/soulx_images/{fname}"
+                    })
+        return JSONResponse(content={
+            "success": True,
+            "images": images,
+            "dir": os.path.abspath(SOULX_IMAGES_DIR)
+        })
+    except Exception as e:
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "message": f"获取参考图列表失败: {str(e)}"}
+        )
+
+
+@app.delete("/delete_soulx_image/{image_id}")
+async def delete_soulx_image(image_id: str):
+    try:
+        if not re.fullmatch(r'[\w\-]+', image_id):
+            return JSONResponse(status_code=400, content={"success": False, "message": "非法的图片id"})
+        # 禁止删除默认形象
+        default_path = os.path.join(DEFAULT_SOULX_IMAGES_DIR, f"{image_id}.png")
+        if os.path.exists(default_path):
+            return JSONResponse(status_code=403, content={"success": False, "message": "默认形象不可删除"})
+        path = os.path.join(SOULX_IMAGES_DIR, f"{image_id}.png")
+        if not os.path.exists(path):
+            return JSONResponse(status_code=404, content={"success": False, "message": "图片不存在"})
+        os.remove(path)
+        settings = await load_settings()
+        soulx = settings.get("SoulxConfig", {})
+        if soulx.get("selectedImageId") == image_id:
+            soulx["selectedImageId"] = ""
+            settings["SoulxConfig"] = soulx
+            await save_settings(settings)
+        return JSONResponse(content={"success": True, "message": "参考图已删除"})
+    except Exception as e:
+        return JSONResponse(
+            status_code=500,
+            content={"success": False, "message": f"删除失败: {str(e)}"}
+        )
+
+
 @app.post("/tha_config")
 async def set_tha_config(request: Request):
     """从THA页面前端更新模型选择"""
@@ -11342,32 +11920,21 @@ from py.overlay_router import router as overlay_router
 app.include_router(overlay_router)
 
 # ---------- 工具 ----------
-def get_dir(mid: str) -> str:
-    return os.path.join(MEMORY_CACHE_DIR, mid)
-
-def get_faiss_path(mid: str) -> str:
-    return os.path.join(get_dir(mid), "agent-party.faiss")
-
-def get_pkl_path(mid: str) -> str:
-    return os.path.join(get_dir(mid), "agent-party.pkl")
-
-def load_index_and_meta(mid: str):
-    import faiss
-    fpath, ppath = get_faiss_path(mid), get_pkl_path(mid)
-    if not (os.path.exists(fpath) and os.path.exists(ppath)):
-        raise HTTPException(status_code=404, detail="memory not found")
-    index = faiss.read_index(fpath)
-    with open(ppath, "rb") as f:
-        raw = pickle.load(f)          # 可能是 tuple 也可能是 dict
-    # 兼容旧数据：如果是 tuple 取第 0 个，否则直接用
-    meta_dict = raw[0] if isinstance(raw, tuple) else raw
-    return index, meta_dict
-
-def save_index_and_meta(mid: str, index, meta: List[Dict[Any, Any]]):
-    import faiss
-    faiss.write_index(index, get_faiss_path(mid))
-    with open(get_pkl_path(mid), "wb") as f:
-        pickle.dump(meta, f)
+def _sanitize_card_strings(memory: dict) -> None:
+    """防御性清理：移除角色卡文本字段中的控制字符（保留 \\n \\r \\t），防止破坏 API 请求"""
+    import re
+    _bad_ctrl = re.compile(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]')
+    text_keys = ('description', 'personality', 'mesExample', 'systemPrompt',
+                 'firstMes', 'name', 'characterBook')
+    for key in text_keys:
+        val = memory.get(key)
+        if isinstance(val, str):
+            memory[key] = _bad_ctrl.sub('', val)
+    alt_gs = memory.get('alternateGreetings')
+    if isinstance(alt_gs, list):
+        for i in range(len(alt_gs)):
+            if isinstance(alt_gs[i], str):
+                alt_gs[i] = _bad_ctrl.sub('', alt_gs[i])
 
 
 def fmt_iso8605_to_local(iso: str) -> str:
@@ -11382,90 +11949,183 @@ def fmt_iso8605_to_local(iso: str) -> str:
         return iso        # 解析失败就原样返回
 
 
-def flatten_records(meta: Dict[str, Any]) -> List[Dict[str, Any]]:
-    flat = []
-    for uuid, rec in meta.items():
-        flat.append({
-            "idx"        : len(flat),
-            "uuid"       : uuid,
-            "text"       : rec["data"],
-            "created_at" : fmt_iso8605_to_local(rec["created_at"]),
-            "timetamp"   : rec["timetamp"],
-        })
-    return flat
+async def _get_m0_config_for_memory(memory_id: str):
+    """根据 memory_id 获取 mem0 配置，失败抛出 HTTPException"""
+    from py.get_setting import load_settings
+    settings_data = await load_settings()
+    mems = settings_data.get("memories") or []
+    cur_memory = None
+    for m in mems:
+        if m.get("id") == memory_id:
+            cur_memory = m
+            break
+    if not cur_memory:
+        raise HTTPException(status_code=404, detail="memory config not found")
+    if not cur_memory.get("providerId"):
+        raise HTTPException(status_code=400, detail="memory has no embedding provider configured")
 
+    _effective_dims = cur_memory.get("embedding_dims", 1024)
+    _faiss_path = os.path.join(MEMORY_CACHE_DIR, memory_id, "agent-party.faiss")
+    if os.path.exists(_faiss_path):
+        try:
+            import faiss
+            _existing = faiss.read_index(_faiss_path)
+            if _existing.d != _effective_dims:
+                print(f"[WARNING] stored dims({_effective_dims}) != faiss actual dims({_existing.d})，以实际维度为准")
+            _effective_dims = _existing.d
+        except Exception as e:
+            print(f"[WARNING] 无法读取已有 faiss 索引维度: {e}")
 
-# 新增： dict ↔ list 互转工具
-def dict_to_list(meta: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """有序化，保证顺序与 Faiss 索引一致"""
-    return [{uuid: rec} for uuid, rec in meta.items()]
+    # 确保 pickle 是 mem0 兼容的 (docstore, index_to_id) 元组格式
+    _ppath = os.path.join(MEMORY_CACHE_DIR, memory_id, "agent-party.pkl")
+    if os.path.exists(_ppath):
+        try:
+            with open(_ppath, "rb") as f:
+                _raw = pickle.load(f)
+            _needs_migration = False
+            _needs_repair = False
+            if not (isinstance(_raw, tuple) and len(_raw) == 2 and isinstance(_raw[0], dict)):
+                _needs_migration = True
+            else:
+                # 已迁移但可能缺少 user_id，检查第一个条目
+                _docstore = _raw[0]
+                if _docstore:
+                    _first = next(iter(_docstore.values()), {})
+                    if isinstance(_first, dict) and "user_id" not in _first:
+                        _needs_repair = True
+            if _needs_migration or _needs_repair:
+                import faiss
+                index = faiss.read_index(_faiss_path)
+                if _needs_migration:
+                    if isinstance(_raw, dict):
+                        meta_for_migration = _raw
+                    elif isinstance(_raw, tuple) and isinstance(_raw[0], dict):
+                        meta_for_migration = _raw[0]
+                    else:
+                        meta_for_migration = {}
+                else:
+                    # _needs_repair: 已有 (docstore, idx2id) 格式，重建以补充 user_id
+                    _existing_idx2id = _raw[1]
+                    meta_for_migration = {}
+                    for _idx in sorted(_existing_idx2id.keys()):
+                        _vid = _existing_idx2id[_idx]
+                        _payload = _raw[0].get(_vid, {})
+                        meta_for_migration[_vid] = {
+                            "data": _payload.get("data", ""),
+                            "created_at": _payload.get("created_at", ""),
+                            "timetamp": _payload.get("updated_at", _payload.get("created_at", "")),
+                        }
+                docstore = {}
+                idx2id = {}
+                for idx, (vid, rec) in enumerate(meta_for_migration.items()):
+                    data_t = rec.get("data", "") if isinstance(rec, dict) else ""
+                    docstore[vid] = {
+                        "data": data_t,
+                        "hash": hashlib.md5(data_t.encode()).hexdigest(),
+                        "created_at": rec.get("created_at", "") if isinstance(rec, dict) else "",
+                        "updated_at": rec.get("timetamp", rec.get("created_at", "")) if isinstance(rec, dict) else "",
+                        "user_id": memory_id,
+                    }
+                    idx2id[idx] = vid
+                with open(_ppath, "wb") as f:
+                    pickle.dump((docstore, idx2id), f)
+                action = "已迁移" if _needs_migration else "已修复(补充 user_id)"
+                print(f"[INFO] pickle {action}为 mem0 兼容格式: {_ppath}")
+        except Exception as e:
+            print(f"[WARNING] pickle 处理失败: {e}")
 
-def list_to_dict(meta_list: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """列表再压回 dict"""
-    new_meta = {}
-    for item in meta_list:
-        uuid, rec = next(iter(item.items()))
-        new_meta[uuid] = rec
-    return new_meta
+    config = {
+        "embedder": {
+            "provider": "openai",
+            "config": {
+                "model": cur_memory["model"],
+                "api_key": cur_memory["api_key"],
+                "openai_base_url": cur_memory.get("base_url", ""),
+                "embedding_dims": _effective_dims,
+            },
+        },
+        "llm": {
+            "provider": "openai",
+            "config": {
+                "model": settings_data.get("model", ""),
+                "api_key": settings_data.get("api_key", ""),
+                "openai_base_url": settings_data.get("base_url", ""),
+            },
+        },
+        "vector_store": {
+            "provider": "faiss",
+            "config": {
+                "collection_name": "agent-party",
+                "path": os.path.join(MEMORY_CACHE_DIR, memory_id),
+                "distance_strategy": "euclidean",
+                "embedding_model_dims": _effective_dims,
+            },
+        },
+    }
+    return config
+
 
 # ---------- 模型 ----------
 class TextUpdate(BaseModel):
     new_text: str
 
-# ---------- 1. 读取（平铺） ----------
+
+# ---------- 1. 列出所有记忆条目 ----------
 @app.get("/memory/{memory_id}")
 async def read_memory(memory_id: str) -> List[Dict[str, Any]]:
-    _, meta_dict = load_index_and_meta(memory_id)   # 拆包
-    return flatten_records(meta_dict)               # 传字典
+    try:
+        config = await _get_m0_config_for_memory(memory_id)
+        from mem0 import Memory
+        m0 = Memory.from_config(config)
+        results = await asyncio.to_thread(m0.get_all, user_id=memory_id, limit=10000)
+        # mem0 v1.1+ 返回 {"results": [...]} 格式
+        items = results.get("results", []) if isinstance(results, dict) else (results or [])
+        flat = []
+        for item in items:
+            flat.append({
+                "idx": len(flat),
+                "uuid": item.get("id", ""),
+                "text": item.get("memory", ""),
+                "created_at": fmt_iso8605_to_local(item.get("created_at", "")),
+                "timetamp": fmt_iso8605_to_local(item.get("updated_at") or item.get("created_at", "")),
+            })
+        return flat
+    except HTTPException:
+        raise
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
 
-# ---------- 2. 修改（只改 data） ----------
-@app.put("/memory/{memory_id}/{idx}")
-async def update_text(
-    memory_id: str,
-    idx: int,
-    body: TextUpdate = Body(...)
-) -> dict:
-    index, meta_dict = load_index_and_meta(memory_id)
-    meta_list = dict_to_list(meta_dict)
-    if not (0 <= idx < len(meta_list)):
-        raise HTTPException(status_code=404, detail="index out of range")
-    # 定位 → 改 data
-    uuid, rec = next(iter(meta_list[idx].items()))
-    rec["data"] = body.new_text
-    # 写回
-    save_index_and_meta(memory_id, index, list_to_dict(meta_list))
-    return {"message": "updated", "idx": idx}
+
+# ---------- 2. 新增记忆条目 ----------
+@app.post("/memory/{memory_id}")
+async def add_text(memory_id: str, body: TextUpdate = Body(...)) -> dict:
+    config = await _get_m0_config_for_memory(memory_id)
+    from mem0 import Memory
+    m0 = Memory.from_config(config)
+    await asyncio.to_thread(m0.add, body.new_text, user_id=memory_id, infer=False)
+    return {"message": "added"}
 
 
-# ---------- 3. 删除（按行号） ----------
-@app.delete("/memory/{memory_id}/{idx}")
-async def delete_text(memory_id: str, idx: int) -> dict:
-    import faiss
-    import numpy as np
-    index, meta_dict = load_index_and_meta(memory_id)
-    meta_list = dict_to_list(meta_dict)
-    if not (0 <= idx < len(meta_list)):
-        raise HTTPException(status_code=404, detail="index out of range")
+# ---------- 3. 修改记忆内容 ----------
+@app.put("/memory/{memory_id}/{uuid}")
+async def update_text(memory_id: str, uuid: str, body: TextUpdate = Body(...)) -> dict:
+    config = await _get_m0_config_for_memory(memory_id)
+    from mem0 import Memory
+    m0 = Memory.from_config(config)
+    await asyncio.to_thread(m0.update, memory_id=uuid, data=body.new_text)
+    return {"message": "updated", "uuid": uuid}
 
-    ntotal = index.ntotal
-    print("index.ntotal",index.ntotal)
-    print("len(meta_list)",len(meta_list))
-    if ntotal != len(meta_list):
-        raise RuntimeError("index 与 meta 长度不一致")
 
-    # 1. 重建 Faiss 索引（去掉 idx）
-    ids_to_keep = np.array([i for i in range(ntotal) if i != idx], dtype=np.int64)
-    vecs = np.vstack([index.reconstruct(i) for i in range(ntotal)])
-    new_index = faiss.IndexFlatL2(index.d)   # 跟你建索引时保持一致
-    if vecs.shape[0] - 1 > 0:
-        new_index.add(vecs[ids_to_keep].astype("float32"))
-
-    # 2. 删除列表元素
-    del meta_list[idx]
-
-    # 3. 落盘
-    save_index_and_meta(memory_id, new_index, list_to_dict(meta_list))
-    return {"message": "deleted", "idx": idx}
+# ---------- 4. 删除记忆条目 ----------
+@app.delete("/memory/{memory_id}/{uuid}")
+async def delete_text(memory_id: str, uuid: str) -> dict:
+    config = await _get_m0_config_for_memory(memory_id)
+    from mem0 import Memory
+    m0 = Memory.from_config(config)
+    await asyncio.to_thread(m0.delete, memory_id=uuid)
+    return {"message": "deleted", "uuid": uuid}
 
 @app.post("/api/update_proxy") # 建议改用 POST 表达状态变更
 async def update_proxy():
@@ -11561,6 +12221,95 @@ def get_internal_ip():
 def get_ip():
     ip = get_internal_ip()
     return {"ip": ip}
+
+_ip_city_cache = None
+
+@app.get("/api/ip-city")
+async def get_ip_city():
+    global _ip_city_cache
+    if _ip_city_cache is not None:
+        return _ip_city_cache
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get("http://ip-api.com/json/", timeout=aiohttp.ClientTimeout(total=5)) as resp:
+                if resp.status == 200:
+                    data = await resp.json()
+                    if data.get("status") == "success":
+                        _ip_city_cache = {
+                            "city": data.get("city", ""),
+                            "regionName": data.get("regionName", ""),
+                            "country": data.get("country", ""),
+                            "lat": data.get("lat"),
+                            "lon": data.get("lon"),
+                        }
+                        return _ip_city_cache
+    except Exception as e:
+        print(f"[IP City] Failed to fetch: {e}")
+    return {"city": "", "regionName": "", "country": "", "lat": None, "lon": None}
+
+@app.get("/api/weather")
+async def proxy_weather(lat: float, lon: float, daily: str = None, forecast_days: int = None):
+    try:
+        params = {"latitude": lat, "longitude": lon, "current_weather": "true"}
+        if daily:
+            params["daily"] = daily
+        if forecast_days:
+            params["forecast_days"] = str(forecast_days)
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                "https://api.open-meteo.com/v1/forecast",
+                params=params,
+                timeout=aiohttp.ClientTimeout(total=5)
+            ) as resp:
+                if resp.status == 200:
+                    return await resp.json()
+    except Exception as e:
+        print(f"[Weather Proxy] Failed: {e}")
+    return {"error": "weather_fetch_failed"}
+
+@app.get("/api/geocode")
+async def proxy_geocode(city: str, lang: str = "zh"):
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": city, "count": 1, "language": lang},
+                timeout=aiohttp.ClientTimeout(total=5)
+            ) as resp:
+                if resp.status == 200:
+                    return await resp.json()
+    except Exception as e:
+        print(f"[Geocode Proxy] Failed: {e}")
+    return {"error": "geocode_failed"}
+
+HEATMAP_FILE = os.path.join(USER_DATA_DIR, "island_heatmap.json")
+
+def _load_heatmap() -> dict:
+    try:
+        with open(HEATMAP_FILE, "r") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def _save_heatmap(data: dict):
+    os.makedirs(os.path.dirname(HEATMAP_FILE), exist_ok=True)
+    with open(HEATMAP_FILE, "w") as f:
+        json.dump(data, f)
+
+def increment_heatmap():
+    today = datetime.now().strftime("%Y-%m-%d")
+    data = _load_heatmap()
+    data[today] = data.get(today, 0) + 1
+    _save_heatmap(data)
+
+@app.get("/api/heatmap")
+async def get_heatmap():
+    return _load_heatmap()
+
+@app.post("/api/heatmap/increment")
+async def post_heatmap_increment():
+    increment_heatmap()
+    return {"ok": True}
 
 
 async def sync_all_bots_behavior(settings_dict: dict):
@@ -11720,9 +12469,22 @@ async def websocket_endpoint(websocket: WebSocket):
             covs = await load_covs()
             current_settings["conversations"] = covs.get("conversations", [])
             current_settings["conversationGroups"] = covs.get("conversationGroups", [])
-        
+
+        if 'localAppControlSettings' in current_settings:
+            from py.local_app_control import get_connected_ports
+            live_ports = get_connected_ports()
+            stored = current_settings['localAppControlSettings'].get('connectedApps', {})
+            if stored:
+                cleaned = {}
+                for app_id, conn in stored.items():
+                    if conn.get('port') in live_ports:
+                        cleaned[app_id] = conn
+                if len(cleaned) != len(stored):
+                    current_settings['localAppControlSettings']['connectedApps'] = cleaned
+                    await save_settings(current_settings)
+
         await ws_manager.send_json({"type": "settings", "data": current_settings}, websocket)
-        
+
         # 3. 消息处理循环
         while True:
             try:
@@ -11751,6 +12513,8 @@ async def websocket_endpoint(websocket: WebSocket):
                             break
                 from py.get_setting import deep_update
                 deep_update(cur_settings, settings_dict)
+                if 'localAppControlSettings' in settings_dict:
+                    cur_settings['localAppControlSettings'] = settings_dict['localAppControlSettings']
                 await save_settings(cur_settings)
                 await sync_all_bots_behavior(cur_settings)
                 try:
@@ -11837,8 +12601,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     "enabled": False,
                 }
                 await save_settings(current_settings)
-                await ws_manager.send_json({"type": "settings", "data": current_settings}, websocket)
-            
+
             elif msg_type == "set_user_input":
                 user_input = data.get("data", {}).get("text", "")
                 await ws_manager.broadcast({
@@ -11928,6 +12691,120 @@ async def websocket_endpoint(websocket: WebSocket):
                         "type": "node_ext_mcp_unregistered",
                         "data": {"ext_id": ext_id}
                     })
+
+            elif msg_type == "island_enable":
+                result = dynamic_island_enable()
+                print(f"[DynamicIsland] 前端请求启用: {result}")
+                await ws_manager.broadcast({
+                    "type": "island_state",
+                    "data": result
+                })
+                await ws_manager.broadcast({
+                    "type": "node_ext_mcp_registered",
+                    "data": {
+                        "ext_id": "dynamic_island",
+                        "tools": result.get("tools", [])
+                    }
+                })
+
+            elif msg_type == "island_disable":
+                result = dynamic_island_disable()
+                print(f"[DynamicIsland] 前端请求禁用: {result}")
+                await ws_manager.broadcast({
+                    "type": "island_state",
+                    "data": result
+                })
+                await ws_manager.broadcast({
+                    "type": "node_ext_mcp_unregistered",
+                    "data": {"ext_id": "dynamic_island"}
+                })
+
+            elif msg_type == "island_music_control":
+                action = data.get("data", {}).get("action")
+                if action == "play":
+                    result = island_music_play()
+                elif action == "pause":
+                    result = island_music_pause()
+                elif action == "next":
+                    result = island_music_next()
+                elif action == "prev":
+                    result = island_music_prev()
+                elif action == "volume":
+                    level = data.get("data", {}).get("level", 50)
+                    result = island_music_set_volume(int(level))
+                else:
+                    result = "未知操作"
+                await ws_manager.send_json({
+                    "type": "island_music_result",
+                    "data": {"action": action, "result": result}
+                }, websocket)
+
+            elif msg_type == "island_track_set":
+                track_info = data.get("data", {})
+                await island_track_set(ws_manager, track_info)
+
+            elif msg_type == "island_poll_music":
+                from py.dynamic_island import poll_music_state
+                state = await poll_music_state()
+                await ws_manager.send_json({
+                    "type": "island_music_state",
+                    "data": state
+                }, websocket)
+
+            elif msg_type == "island_request_clipboard":
+                try:
+                    if platform.system() == 'Darwin':
+                        text = subprocess.check_output(['pbpaste'], text=True)
+                    elif platform.system() == 'Windows':
+                        text = subprocess.check_output(['powershell', '-Command', 'Get-Clipboard'], text=True)
+                    else:
+                        text = subprocess.check_output(['xclip', '-selection', 'clipboard', '-o'], text=True)
+                except:
+                    text = ''
+                await ws_manager.send_json({
+                    "type": "island_clipboard_text",
+                    "data": text.strip() if text else ''
+                }, websocket)
+
+            elif msg_type == "island_write_clipboard":
+                text = data.get("data", {}).get("text", "")
+                try:
+                    p = subprocess.Popen(
+                        ['pbcopy'] if platform.system() == 'Darwin' else (
+                            ['powershell', '-Command', 'Set-Clipboard -Value $input'] if platform.system() == 'Windows' else ['xclip', '-selection', 'clipboard']
+                        ),
+                        stdin=subprocess.PIPE,
+                        text=True
+                    )
+                    p.communicate(input=text)
+                except:
+                    pass
+                await ws_manager.send_json({"type": "island_clipboard_write_result", "data": "ok"}, websocket)
+
+            elif msg_type == "island_request_tasks":
+                current_settings = await load_settings()
+                workspace_dir = current_settings.get("CLISettings", {}).get("cc_path", "")
+                tasks = []
+                if workspace_dir:
+                    from py.task_center import get_task_center
+                    tc = await get_task_center(workspace_dir)
+                    raw = await tc.list_tasks()
+                    for t in raw:
+                        tasks.append({
+                            "task_id": t.task_id,
+                            "title": t.title,
+                            "description": t.description,
+                            "status": t.status.value if hasattr(t.status, 'value') else str(t.status),
+                            "progress": t.progress,
+                            "agent_type": t.agent_type,
+                            "created_at": t.created_at,
+                            "started_at": t.started_at,
+                            "completed_at": t.completed_at
+                        })
+                await ws_manager.send_json({
+                    "type": "island_task_list",
+                    "data": tasks
+                }, websocket)
 
             elif msg_type == "mcp_tool_result":
                 call_id = data.get("data", {}).get("call_id")
@@ -12085,6 +12962,7 @@ mcp.mount()
 
 app.mount("/vrm", StaticFiles(directory=DEFAULT_VRM_DIR), name="vrm")
 app.mount("/tha_models", StaticFiles(directory=DEFAULT_THA_DIR), name="tha_models")
+app.mount("/default_soulx_images", StaticFiles(directory=DEFAULT_SOULX_IMAGES_DIR), name="default_soulx_images")
 app.mount("/tool_temp", StaticFiles(directory=TOOL_TEMP_DIR), name="tool_temp")
 app.mount("/uploaded_files", StaticFiles(directory=UPLOAD_FILES_DIR), name="uploaded_files")
 app.mount("/ext", StaticFiles(directory=EXT_DIR), name="ext")

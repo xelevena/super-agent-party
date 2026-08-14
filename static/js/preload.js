@@ -9,7 +9,7 @@ let vmcCfg = { receive:{enable:false,port:39539,syncExpression: false}, send:{en
 // 主进程推送最新配置
 ipcRenderer.on('vmc-config-changed', (_, cfg) => { vmcCfg = cfg; });
 
-// 与 main.js 保持一致的服务器配置
+// 与 main.js 保持一致的默认服务器配置（仅作 fallback，端口被占用时主进程会通过 backend-ready 推送真实值）
 const HOST = '127.0.0.1'
 const PORT = 3456
 // 获取从主进程传递的配置数据
@@ -23,17 +23,20 @@ contextBridge.exposeInMainWorld('electron', {
   ipcRenderer: {
     on: (channel, func) => {
       // 只允许特定的通道
-      const validChannels = ['backend-ready', 'trigger-search']; 
+      const validChannels = ['backend-ready', 'trigger-search'];
       if (validChannels.includes(channel)) {
         ipcRenderer.on(channel, (event, ...args) => func(...args));
       }
-    }
+    },
+
   },
-  // 暴露服务器配置
+  // 暴露服务器配置（动态：backend-ready 推送前用默认值，推送后用真实值）
   server: {
     host: HOST,
     port: PORT
   },
+  // 同步获取服务器信息（host/port）
+  getServerInfo: () => ipcRenderer.invoke('get-server-info'),
   requestStopQQBot: () => ipcRenderer.invoke('request-stop-qqbot'),
   requestStopFeishuBot : () => ipcRenderer.invoke('request-stop-feishubot'),
   requestStopWechatBot : () => ipcRenderer.invoke('request-stop-wechatbot'),
@@ -95,6 +98,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stopVRMWindow: () => ipcRenderer.invoke('stop-vrm-window'),
   startTHAWindow: (windowConfig) => ipcRenderer.invoke('start-tha-window', windowConfig),
   stopTHAWindow: () => ipcRenderer.invoke('stop-tha-window'),
+  startSoulxWindow: (windowConfig) => ipcRenderer.invoke('start-soulx-window', windowConfig),
+  stopSoulxWindow: () => ipcRenderer.invoke('stop-soulx-window'),
   getServerInfo: () => ipcRenderer.invoke('get-server-info'),
   setIgnoreMouseEvents: (ignore, options) => ipcRenderer.invoke('set-ignore-mouse-events', ignore, options),
   getIgnoreMouseStatus: () => ipcRenderer.invoke('get-ignore-mouse-status'),
@@ -120,6 +125,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   captureDesktop: () => ipcRenderer.invoke('capture-desktop'), // 👈 桌面截图
   toggleWindowSize: (width, height) => ipcRenderer.invoke('toggle-window-size', { width, height }),
   setAlwaysOnTop: (flag) => ipcRenderer.invoke('set-always-on-top', flag),
+  showNotification: (title, body) => ipcRenderer.invoke('show-notification', title, body),
   showScreenshotOverlay: (hideWindow) => ipcRenderer.invoke('show-screenshot-overlay', { hideWindow }),
   cropDesktop:        (opts) => ipcRenderer.invoke('crop-desktop', opts),
   cancelScreenshotOverlay: () => ipcRenderer.invoke('cancel-screenshot-overlay'),
@@ -135,6 +141,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onMinimalWindowClosed: (callback) => {
     ipcRenderer.removeAllListeners('minimal-window-closed');
     ipcRenderer.on('minimal-window-closed', () => callback());
+  },
+  openIslandWindow: () => ipcRenderer.invoke('open-island-window'),
+  closeIslandWindow: () => ipcRenderer.invoke('close-island-window'),
+  getIslandWindowState: () => ipcRenderer.invoke('get-island-window-state'),
+  onIslandWindowClosed: (callback) => {
+    ipcRenderer.removeAllListeners('island-window-closed');
+    ipcRenderer.on('island-window-closed', () => callback());
+  },
+  onLanguageChanged: (callback) => {
+    ipcRenderer.removeAllListeners('language-changed');
+    ipcRenderer.on('language-changed', () => callback());
   },
   getBackendLogs: () => ipcRenderer.invoke('get-backend-logs'),
 
@@ -154,6 +171,31 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.removeAllListeners('workspace-changed');
     ipcRenderer.on('workspace-changed', (_, data) => callback(data));
   },
+
+  // 多账户管理
+  accountsGetAll: () => ipcRenderer.invoke('accounts:get-all'),
+  accountsGetCurrent: () => ipcRenderer.invoke('accounts:get-current'),
+  accountsCreate: (name, dataPath, cloneFromRoot, setAsDefault) =>
+    ipcRenderer.invoke('accounts:create', { name, dataPath, cloneFromRoot, setAsDefault }),
+  accountsDelete: (accountId, removeFolder) =>
+    ipcRenderer.invoke('accounts:delete', { accountId, removeFolder }),
+  accountsRename: (accountId, newName) =>
+    ipcRenderer.invoke('accounts:rename', { accountId, newName }),
+  accountsSetDefault: (accountId) =>
+    ipcRenderer.invoke('accounts:set-default', { accountId }),
+  accountsLaunch: (accountId) =>
+    ipcRenderer.invoke('accounts:launch', { accountId }),
+  accountsSwitch: (accountId) =>
+    ipcRenderer.invoke('accounts:switch', { accountId }),
+  // 剪切板
+  clipboardRead: () => ipcRenderer.invoke('clipboard-read'),
+  clipboardWrite: (text) => ipcRenderer.invoke('clipboard-write', text),
+  clipboardReadImage: () => ipcRenderer.invoke('clipboard-read-image'),
+  clipboardReadFilePaths: () => ipcRenderer.invoke('clipboard-read-file-paths'),
+
+  // 本地应用控制
+  launchAppWithDebugging: (opts) => ipcRenderer.invoke('launch-app-with-debugging', opts),
+  quitAppProcess: (opts) => ipcRenderer.invoke('quit-app-process', opts),
 });
 
 contextBridge.exposeInMainWorld('vmcAPI', {

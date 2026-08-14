@@ -375,6 +375,9 @@ let vue_data = {
       serper_api_key: '',
       bochaai_max_results:10,
       bochaai_api_key: '',
+      youcom_max_results: 10,
+      youcom_api_key: '',
+      youcom_tier: 'free',
       firecrawl_url: 'https://api.firecrawl.dev/v2', // 官方API或自部署地址
       firecrawl_api_key: '',
       firecrawl_mode: 'scrape', 
@@ -428,6 +431,10 @@ let vue_data = {
       enabled: false,
       permissionMode: 'default',
     },
+    wslSettings: {
+      enabled: false,
+      permissionMode: 'default',
+    },
     ocSettings: {
       enabled: false,
       selectedProvider: null,
@@ -449,6 +456,21 @@ let vue_data = {
       browserVision: false,
       onlyNewScreen: true,
     },
+    localAppControlSettings: {
+      enabled: false,
+      browserVision: false,
+      onlyNewScreen: true,
+      forceNewInstance: false,
+      scannedApps: [],
+      connectedApps: {},
+      nextPort: 9223,
+      scanning: false,
+      selectedApp: null,
+      manualApps: [],
+    },
+    localAppSearch: "",
+    manualAppInput: "",
+    connectingAppId: null,
     sqlSettings:{
       enabled: false,
       engine: "sqlite",
@@ -511,6 +533,7 @@ let vue_data = {
       showDisclaimer: true,
       goal_iterations: 30,
       enableShortcuts: true,
+      enableNotifications: false,
     },
     saveBgDialogVisible: false,
     newBgName: '',
@@ -549,6 +572,7 @@ let vue_data = {
       tavilyConfig: true,
       jinaConfig: true,
       Crawl4AiConfig: true,
+      youcomConfig: true,
       settingsAdvanced: true,
       reasonerAdvanced: true,
       knowledgeAdvanced: false,
@@ -622,6 +646,7 @@ let vue_data = {
     chatAreaOpen: true,        // 对话区域是否展开
     chatAreaWidth: 50,         // 对话区域宽度百分比
     sidePanelWidth: 50,        // 侧边栏宽度百分比
+    savedSidePanelWidth: null, // 记住上次面板宽度
     isResizing: false,         // 是否正在调整大小
     isHistoryPanelResizing: false,
     minPanelWidth: 25,         // 最小面板宽度百分比
@@ -821,7 +846,7 @@ let vue_data = {
     openaiVoices:['alloy', 'ash', 'ballad', 'coral', 'echo', 'sage', 'shimmer', 'verse'],
     showMoreButtonDialog: false,
     isAssistantMode: false,
-    isCapsuleMode: false,
+    isDynamicIsland: false,
     isMinimalMode: false,
     isFixedWindow: false,
     MoreButtonDict: [
@@ -857,6 +882,7 @@ let vue_data = {
       {"name": "comfyuiButton", "enabled": false},
       {"name": "vrmButton", "enabled": true},
       {"name": "thaButton", "enabled": true},
+      {"name": "soulxButton", "enabled": true},
       {"name": "behaviorBotton", "enabled": false},
       {"name": "groupChatBotton", "enabled": true},
     ],
@@ -893,6 +919,7 @@ let vue_data = {
       {"name": "comfyuiButton", "enabled": false},
       {"name": "vrmButton", "enabled": true},
       {"name": "thaButton", "enabled": true},
+      {"name": "soulxButton", "enabled": true},
       {"name": "behaviorBotton", "enabled": false},
       {"name": "groupChatBotton", "enabled": true},
     ],
@@ -929,6 +956,7 @@ let vue_data = {
       {"name": "comfyuiButton", "enabled": false},
       {"name": "vrmButton", "enabled": true},
       {"name": "thaButton", "enabled": true},
+      {"name": "soulxButton", "enabled": true},
       {"name": "behaviorBotton", "enabled": false},
       {"name": "groupChatBotton", "enabled": false},
     ],
@@ -972,6 +1000,22 @@ let vue_data = {
       windowHeight: 540,
       defaultModels: [],
       userModels: []
+    },
+    SoulxConfig: {
+      name: 'default',
+      enabled: false,
+      serverUrl: 'ws://127.0.0.1:8765',
+      condImage: '',
+      selectedImageId: '',
+      images: [],
+      transparentBg: true,
+      windowWidth: 512,
+      windowHeight: 512
+    },
+    newSoulxImage: {
+      file: null,
+      name: '',
+      displayName: ''
     },
     showThaModelDialog: false,
     newThaModel: {
@@ -1367,6 +1411,7 @@ let vue_data = {
       { id: 'visionControl', title: 'visionControl', icon: 'fa-solid fa-arrow-pointer'},
       { id: 'HA', title: 'homeAssistant', icon: 'fa-solid fa-house'},
       { id: 'chromeMCP', title: 'browserControl', icon: 'fa-solid fa-compass' },
+      { id: 'localAppControl', title: 'localAppControl', icon: 'fa-solid fa-display' },
       { id: 'sql', title: 'sqlControl', icon: 'fa-solid fa-database' },
       { id: 'comfyui', title: 'ComfyUI', icon: 'fa-solid fa-palette'},
       { id: 'mcp', title: 'mcpServers', icon: 'fa-solid fa-server'},
@@ -1393,7 +1438,23 @@ let vue_data = {
       { id: 'general', icon: 'fa-solid fa-gear', title: 'generalSettings' },
       { id: 'appearance', icon: 'fa-solid fa-palette', title: 'appearanceSettings' },
       { id: 'shortcuts', icon: 'fa-solid fa-terminal', title: 'shortcutSettings' },
+      { id: 'accounts', icon: 'fa-solid fa-users', title: 'accountManagement' },
     ],
+    // 账户管理
+    showAddAccountDialog: false,
+    newAccountName: '',
+    newAccountDataPath: '',
+    newAccountCloneFromRoot: true,
+    newAccountSetAsDefault: false,
+    accountList: [],
+    isRootAccount: false,
+    currentAccountInfo: null,
+    showDeleteAccountDialog: false,
+    deleteAccountId: null,
+    deleteAccountRemoveFolder: true,
+    renameAccountId: null,
+    renameAccountName: '',
+    showRenameAccountDialog: false,
     showShortcutHelp: false,
     shortcutMenuOpen: false,
     shortcutMenuIndex: 0,
@@ -1612,6 +1673,8 @@ let vue_data = {
     isVRMRunning: false,
     isVRMStarting: false,
     isTHAStarting: false,
+    isSoulxStarting: false,
+    showSoulxImageDialog: false,
     isVRMStopping: false,
     isVRMReloading: false,
     BotConfig: {
@@ -1633,6 +1696,7 @@ let vue_data = {
       { id: 'table_pet', title: 'tablePet', icon: "fa-solid fa-user-ninja"},
       { id: 'THA_pet', title: 'THAPet', icon: "fa-solid fa-hat-wizard"},
       { id: 'vts_config', title: 'vtsbot', icon: "fa-solid fa-child"},
+      { id: 'soulx_config', title: 'SoulXFlashHead', icon: "fa-solid fa-face-smile"},
       { id: 'live_stream', title: 'live_stream_bot', icon: "fa-solid fa-video"},
       { id: 'im_bot', title: 'imBot', icon: 'fa-solid fa-comment' },
       { id: 'read_bot', title: 'readBot', icon: "fa-solid fa-book-open-reader"}, 
@@ -1876,7 +1940,7 @@ let vue_data = {
     // 供应商推荐参数（从 vendor_params.js 加载，供 UI 建议使用）
     vendorSuggestedParams: window.vendorSuggestedParams || {},
     vendorValues: [
-      'custom','customAnthropic', 'OpenAI','Anthropic', 'Gemini','Grok',
+      'custom','customAnthropic','OpenAIResponses', 'OpenAI','Anthropic', 'Gemini','Grok',
       'llama.cpp', 'Ollama','Vllm','LMstudio','SGLang','xinference','Dify','newapi',
       'LocalAI','ttswebui', 'Deepseek', 'Volcano','302.AI',
       'siliconflow', 'aliyun', 'ZhipuAI', 'moonshot', 'minimax', 
@@ -2087,9 +2151,10 @@ main();`,
     vectorDialogMemoryName: '',
     vectorLoading: false,
     vectorTable: [],       // { idx, uuid, text, created_at, timetamp }
-    editRowIdx: null,      // 当前编辑的行号（=后端 idx）
-    editRowText: "",     // 当前编辑的文本
+    editRowUuid: null,     // 当前编辑行的 uuid
+    editRowText: "",        // 当前编辑的文本
     editRowVisible: false,
+    newVectorText: "",      // 新增记忆条目的输入文本
     nodeInstalled: false,   // 探针结果
     nodeInstalling: false,
     nodeProgress: 0,

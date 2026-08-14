@@ -18,17 +18,24 @@
     "systemSettings": {
       "language": "auto",
       "theme": "light",
-      "network":"local",
+      "fontScale": 1, 
+      "codeFontScale": 1, 
+      "autoCollapseInput": false, 
+      "network": "local",
       "proxy": "http://127.0.0.1:7890",
-      "proxyMode": "system",
+      "proxyMode": "system", 
       "isChinaProxy": false,
-      "githubProxy": "",
+      "chatMode": "standard", 
+      "githubProxy": "", 
+      "backgroundURL": "",
       "bgHistoryList": [],
+      "customCSS":"",
       "contentSafety": false,
       "disclaimerAccepted": false,
       "showDisclaimer": true,
       "goal_iterations": 30,
-      "enableShortcuts": true
+      "enableShortcuts": true,
+      "enableNotifications": false
     },
     "mainAgent":"super-model",
     "mcpServers": {},
@@ -145,6 +152,9 @@
       "serper_api_key": "",
       "bochaai_max_results":10,
       "bochaai_api_key": "",
+      "youcom_max_results":10,
+      "youcom_api_key": "",
+      "youcom_tier": "free",
       "firecrawl_url": "https://api.firecrawl.dev/v2",
       "firecrawl_api_key": "",
       "firecrawl_mode": "scrape"
@@ -229,6 +239,10 @@
       "enabled": false,
       "permissionMode": "default"
     },
+    "wslSettings": {
+      "enabled": false,
+      "permissionMode": "default"
+    },
     "ocSettings": {
       "enabled": false,
       "selectedProvider": null,
@@ -249,6 +263,17 @@
       "CDPport":9222,
       "browserVision": false,
       "onlyNewScreen": true
+    },
+    "localAppControlSettings": {
+      "enabled": false,
+      "browserVision":false,
+      "onlyNewScreen":true,
+      "scannedApps": [],
+      "connectedApps": {},
+      "nextPort": 9223,
+      "scanning": false,
+      "selectedApp": null,
+      "manualApps": []
     },
     "sqlSettings":{
       "enabled": false,
@@ -582,6 +607,17 @@
       "windowHeight": 540,
       "defaultModels": [],
       "userModels": []
+    },
+    "SoulxConfig": {
+      "name": "default",
+      "enabled": false,
+      "serverUrl": "ws://127.0.0.1:8765",
+      "condImage": "",
+      "selectedImageId": "",
+      "images": [],
+      "transparentBg": true,
+      "windowWidth": 512,
+      "windowHeight": 512
     },
     "comfyuiServers": ["http://127.0.0.1:8188"],
     "comfyuiAPIkey": "",

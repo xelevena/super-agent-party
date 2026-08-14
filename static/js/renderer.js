@@ -804,6 +804,7 @@ const app = Vue.createApp({
     
     if (isElectron) {
       this.checkServerPort();
+      this.loadAccountList();
     }
     
     window.addEventListener('keydown', this.handleKeyDown)
@@ -814,6 +815,10 @@ const app = Vue.createApp({
     if (isElectron) {
       this.isMac = window.electron.isMac;
       this.isWindows = window.electron.isWindows;
+    }
+
+    if (!this.isWindows && this.CLISettings.engine === 'wsl') {
+      this.CLISettings.engine = 'local';
     }
     
     this.initWebSocket();
@@ -1040,6 +1045,10 @@ const app = Vue.createApp({
         }
       }, 1000); // 延迟 500ms 确保主进程完全 Ready
     });
+
+    if (this.localAppControlSettings?.enabled) {
+      setTimeout(() => this.syncAppConnections(), 2000);
+    }
   },
   beforeUnmount() {
     this.stopEdgeScroll();
@@ -1320,6 +1329,11 @@ const app = Vue.createApp({
     },
   },
   computed: {
+
+    selectedSoulxImage() {
+      const imgs = (this.SoulxConfig && this.SoulxConfig.images) || [];
+      return imgs.find(i => i.id === this.SoulxConfig.selectedImageId) || null;
+    },
 
     getEiditDialogTitle() {
       if (this.editType === 'system'){
@@ -1994,7 +2008,7 @@ docker-compose -f ${composeFile} up -d`;
     },
     validProvider() {
       if (!this.newProviderTemp.vendor) return false
-      if (this.newProviderTemp.vendor === 'custom' || this.newProviderTemp.vendor === 'customAnthropic') {
+      if (this.newProviderTemp.vendor === 'custom' || this.newProviderTemp.vendor === 'customAnthropic' || this.newProviderTemp.vendor === 'OpenAIResponses') {
         return this.newProviderTemp.url.startsWith('http')
       }
       return true
@@ -2165,6 +2179,17 @@ greet('Super Agent Party');`;
     },
     hasAttachments() {
       return this.allItems && this.allItems.length > 0;
+    },
+    connectedAppCount() {
+      const settings = this.localAppControlSettings;
+      if (!settings || !settings.connectedApps) return 0;
+      return Object.keys(settings.connectedApps).length;
+    },
+    filteredLocalApps() {
+      const apps = this.localAppControlSettings.scannedApps;
+      const kw = (this.localAppSearch || "").trim().toLowerCase();
+      if (!kw) return apps;
+      return apps.filter(a => a.name.toLowerCase().includes(kw));
     },
   },
   methods: {
